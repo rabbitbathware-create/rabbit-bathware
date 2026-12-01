@@ -491,6 +491,13 @@ function sanitizeStaffData(target) {
                 p.billRate = 0;
                 p.boxPrice = 0;
                 p.boxBillRate = 0;
+                if (Array.isArray(p.variants)) {
+                    p.variants.forEach(v => {
+                        if (!v) return;
+                        v.price = 0;
+                        v.billRate = 0;
+                    });
+                }
                 if (p.specifications && p.specifications.mrp) {
                     delete p.specifications.mrp;
                 }
@@ -1150,24 +1157,75 @@ function isProductAsPerOrder(prod) {
 }
 window.isProductAsPerOrder = isProductAsPerOrder;
 
-// Shared Cart Key Parser for Standard & Dual Unit items + Special Offers
+// Shared Variant & Cart Key Helpers
+function getProductVariantsList(product) {
+    if (!product || !Array.isArray(product.variants)) return [];
+    return product.variants.filter(v => v && v.name && String(v.name).trim() !== '');
+}
+window.getProductVariantsList = getProductVariantsList;
+
+function getProductVariant(product, variantId) {
+    const list = getProductVariantsList(product);
+    if (list.length === 0) return null;
+    if (!variantId) return list[0];
+    return list.find(v => v.id === variantId || v.name === variantId) || list[0];
+}
+window.getProductVariant = getProductVariant;
+
+function buildCartKey(prodId, unit = 'pcs', variantId = null) {
+    if (!prodId) return '';
+    const u = unit || 'pcs';
+    if (variantId) return `${prodId}:${u}::v::${variantId}`;
+    const prod = (typeof state !== 'undefined' && state.products) ? state.products.find(p => p.id === prodId) : null;
+    const isDual = prod && (prod.packagingType === 'dual' || (prod.boxQty && prod.boxQty > 1));
+    return isDual ? `${prodId}:${u}` : prodId;
+}
+window.buildCartKey = buildCartKey;
+
+// Shared Cart Key Parser for Standard, Dual Unit, Variant & Special Offer items
 function parseCartKey(cartKey) {
-    if (!cartKey) return { prodId: '', unit: 'pcs', isOffer: false, offerId: null, cartKey: '' };
+    if (!cartKey) return { prodId: '', unit: 'pcs', variantId: null, isOffer: false, offerId: null, cartKey: '' };
     if (typeof cartKey === 'string' && cartKey.startsWith('offer:')) {
         const parts = cartKey.split(':');
         const offerId = parts[1] || '';
         const unit = parts[2] || 'pcs';
-        return { prodId: offerId, unit: unit, isOffer: true, offerId: offerId, cartKey: cartKey };
+        return { prodId: offerId, unit: unit, variantId: null, isOffer: true, offerId: offerId, cartKey: cartKey };
     }
-    if (typeof cartKey === 'string' && cartKey.includes(':')) {
-        const parts = cartKey.split(':');
-        return { prodId: parts[0], unit: parts[1], isOffer: false, offerId: null, cartKey: cartKey };
+
+    let basePart = String(cartKey);
+    let variantId = null;
+    if (basePart.includes('::v::')) {
+        const splitV = basePart.split('::v::');
+        basePart = splitV[0];
+        variantId = splitV[1] || null;
     }
-    const prod = (typeof state !== 'undefined' && state.products) ? state.products.find(p => p.id === cartKey) : null;
+
+    if (basePart.includes(':')) {
+        const parts = basePart.split(':');
+        return {
+            prodId: parts[0],
+            unit: parts[1] || 'pcs',
+            variantId: variantId,
+            isOffer: false,
+            offerId: null,
+            cartKey: cartKey
+        };
+    }
+
+    const prod = (typeof state !== 'undefined' && state.products) ? state.products.find(p => p.id === basePart) : null;
     const isDual = prod && (prod.packagingType === 'dual' || (prod.boxQty && prod.boxQty > 1));
-    const activeUnit = isDual ? ((typeof window !== 'undefined' && window.dealerCardUnits && window.dealerCardUnits[cartKey]) || 'box') : 'pcs';
-    const normalizedKey = isDual ? `${cartKey}:${activeUnit}` : cartKey;
-    return { prodId: cartKey, unit: activeUnit, isOffer: false, offerId: null, cartKey: normalizedKey };
+    const activeUnit = isDual ? ((typeof window !== 'undefined' && window.dealerCardUnits && window.dealerCardUnits[basePart]) || 'box') : 'pcs';
+
+    const variants = getProductVariantsList(prod);
+    if (!variantId && variants.length > 0) {
+        variantId = (typeof window !== 'undefined' && window.dealerCardVariants && window.dealerCardVariants[basePart]) || variants[0].id;
+    }
+
+    const normalizedKey = variantId
+        ? `${basePart}:${activeUnit}::v::${variantId}`
+        : (isDual ? `${basePart}:${activeUnit}` : basePart);
+
+    return { prodId: basePart, unit: activeUnit, variantId: variantId, isOffer: false, offerId: null, cartKey: normalizedKey };
 }
 window.parseCartKey = parseCartKey;
 
@@ -1460,13 +1518,39 @@ function fmtCur(num) {
 }
 
 // Pricing calculation based on active merchant and standard/special rates
-function getMerchantPricing(merchant, product, unit = 'pcs') {
-    if (!product) return { price: 0, billRate: 0, pcsPrice: 0, pcsBillRate: 0, boxPrice: 0, boxBillRate: 0, unit: 'pcs' };
+function getMerchantPricing(merchant, product, unit = 'pcs', variantId = null) {
+    if (!product) return { price: 0, billRate: 0, pcsPrice: 0, pcsBillRate: 0, boxPrice: 0, boxBillRate: 0, unit: 'pcs', variantId: null };
     
     let basePrice = product.price !== undefined ? product.price : (product.basePrice || 0);
     let billRate = product.billRate || 0;
     let baseBoxPrice = product.boxPrice !== undefined ? product.boxPrice : basePrice;
     let baseBoxBillRate = product.boxBillRate !== undefined ? product.boxBillRate : billRate;
+
+    const activeVar = (typeof getProductVariantsList === 'function' && getProductVariantsList(product).length > 0)
+        ? getProductVariant(product, variantId)
+        : null;
+    let hasVariantCustomPrice = false;
+    if (activeVar) {
+        const vPrice = parseFloat(activeVar.price);
+        if (!isNaN(vPrice) && vPrice > 0) {
+            hasVariantCustomPrice = true;
+            basePrice = vPrice;
+            if (product.boxPrice === undefined || product.boxPrice === null || product.boxPrice === '') {
+                baseBoxPrice = vPrice;
+            } else if (product.price > 0) {
+                baseBoxPrice = Math.round((product.boxPrice / product.price) * vPrice);
+            }
+        }
+        const vBill = parseFloat(activeVar.billRate);
+        if (!isNaN(vBill) && activeVar.billRate !== '' && activeVar.billRate !== null && activeVar.billRate !== undefined) {
+            billRate = vBill;
+            if (product.boxBillRate === undefined || product.boxBillRate === null || product.boxBillRate === '') {
+                baseBoxBillRate = vBill;
+            } else if (product.billRate > 0) {
+                baseBoxBillRate = Math.round((product.boxBillRate / product.billRate) * vBill);
+            }
+        }
+    }
 
     let resPrice = basePrice;
     let resBillRate = billRate;
@@ -1474,9 +1558,13 @@ function getMerchantPricing(merchant, product, unit = 'pcs') {
     let resBoxBillRate = baseBoxBillRate;
 
     if (merchant) {
+        const varSpecialKey = activeVar ? `${product.id}::v::${activeVar.id}` : null;
+        const spec = (merchant.specialRates && varSpecialKey && merchant.specialRates[varSpecialKey])
+            ? merchant.specialRates[varSpecialKey]
+            : ((merchant.specialRates && merchant.specialRates[product.id] && !hasVariantCustomPrice) ? merchant.specialRates[product.id] : null);
+
         // 1. Check special product rates if defined
-        if (merchant.specialRates && merchant.specialRates[product.id]) {
-            const spec = merchant.specialRates[product.id];
+        if (spec) {
             if (spec.price !== undefined) resPrice = spec.price;
             if (spec.billRate !== undefined) resBillRate = spec.billRate;
             if (spec.boxPrice !== undefined) resBoxPrice = spec.boxPrice;
@@ -1492,7 +1580,7 @@ function getMerchantPricing(merchant, product, unit = 'pcs') {
         }
 
         // Bill Percentage / Full Bill: calculate bill rate
-        if (merchant.billPercentage !== undefined && merchant.billPercentage !== null && merchant.billPercentage > 0 && (!merchant.specialRates || !merchant.specialRates[product.id] || merchant.specialRates[product.id].billRate === undefined)) {
+        if (merchant.billPercentage !== undefined && merchant.billPercentage !== null && merchant.billPercentage > 0 && (!spec || spec.billRate === undefined)) {
             resBillRate = Math.round(resPrice * (merchant.billPercentage / 100));
             resBoxBillRate = Math.round(resBoxPrice * (merchant.billPercentage / 100));
         } else if (merchant.hideAmount || merchant.fullBill || merchant.isFullBill) {
@@ -1512,7 +1600,8 @@ function getMerchantPricing(merchant, product, unit = 'pcs') {
         pcsBillRate: resBillRate,
         boxPrice: resBoxPrice,
         boxBillRate: resBoxBillRate,
-        unit: isBox ? 'box' : 'pcs'
+        unit: isBox ? 'box' : 'pcs',
+        variantId: activeVar ? activeVar.id : null
     };
 }
 

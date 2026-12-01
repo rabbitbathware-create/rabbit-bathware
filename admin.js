@@ -1077,6 +1077,8 @@ function renderStockTable() {
         const hotBadge = p.isHot ? '<span style="background:#fef3c7; color:#d97706; font-size:0.7rem; font-weight:800; padding:0.15rem 0.35rem; border-radius:4px; border:1px solid #fde68a; margin-left:0.3rem;"><i class="fa-solid fa-star" style="color:#d97706; font-size:0.7rem;"></i> Hot</span>' : '';
         const asPerOrderBadge = (typeof isProductAsPerOrder === 'function' && isProductAsPerOrder(p)) ? '<span style="background:#eff6ff; color:#2563eb; font-size:0.68rem; font-weight:700; padding:0.12rem 0.35rem; border-radius:4px; border:1px solid #bfdbfe; margin-left:0.3rem;" title="Production As Per Order"><i class="fa-solid fa-clock-rotate-left"></i> As Per Order</span>' : '';
         const dualBadge = (p.packagingType === 'dual' || (p.boxQty && p.boxQty > 1)) ? `<span class="badge" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; font-size:0.68rem; font-weight:700; margin-left:0.3rem;" title="1 Box = ${p.boxQty} pcs">📦 ${p.boxQty} pcs/box</span>` : '';
+        const varsList = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : (Array.isArray(p.variants) ? p.variants : []);
+        const variantsBadge = varsList.length > 0 ? `<span class="badge" style="background:#eef2ff; color:#3730a3; border:1px solid #c7d2fe; font-size:0.68rem; font-weight:700; margin-left:0.3rem;" title="${varsList.map(v => v.name).join(', ')}"><i class="fa-solid fa-layer-group"></i> ${varsList.length} Options</span>` : '';
         const orderBadge = '<span style="font-size:0.7rem; color:#94a3b8; margin-right:0.3rem;">#' + (p.displayOrder || 100) + '</span>';
         const subCatText = (p.subcategory || p.subCategory) ? '<br><small style="color:#64748b; font-size:0.75rem;">' + (p.subcategory || p.subCategory) + (p.finishType ? ' • ' + p.finishType : '') + '</small>' : '';
 
@@ -1110,7 +1112,7 @@ function renderStockTable() {
                     ${p.imageBase64 ? `<img src="${p.imageBase64}" style="width:100%; height:100%; object-fit:cover;">` : `<i class="fa-solid fa-image" style="color:#cbd5e1;"></i>`}
                 </div>
             </td>
-            <td>${orderBadge}<b>${p.model}</b>${hotBadge}${asPerOrderBadge}${dualBadge}${subCatText}</td>
+            <td>${orderBadge}<b>${p.model}</b>${hotBadge}${asPerOrderBadge}${dualBadge}${variantsBadge}${subCatText}</td>
             <td>${p.category}</td>
             <td>${gradeBadge}${materialSpecText}</td>
             <td>${p.colour}</td>
@@ -1306,6 +1308,112 @@ function updateFullBoxPreview() {
 }
 window.updateFullBoxPreview = updateFullBoxPreview;
 
+function toggleVariantFields() {
+    const modeSel = document.getElementById("stock-variant-mode");
+    const mode = modeSel ? modeSel.value : "none";
+    const isCustom = (mode === "custom");
+    const labelWrap = document.getElementById("stock-variant-label-wrap");
+    const varsWrap = document.getElementById("stock-variants-wrap");
+    if (labelWrap) labelWrap.style.display = isCustom ? "block" : "none";
+    if (varsWrap) varsWrap.style.display = isCustom ? "block" : "none";
+    const tbody = document.getElementById("stock-variants-tbody");
+    if (isCustom && tbody && tbody.children.length === 0) {
+        addVariantOptionRow("", "", "");
+    }
+}
+window.toggleVariantFields = toggleVariantFields;
+
+function escapeAttr(val) {
+    return String(val === null || val === undefined ? '' : val)
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+function addVariantOptionRow(name = "", price = "", billRate = "", variantId = "") {
+    const tbody = document.getElementById("stock-variants-tbody");
+    if (!tbody) return;
+    const vId = variantId || ("v_" + Date.now().toString(36) + "_" + Math.floor(Math.random() * 1000));
+    const tr = document.createElement("tr");
+    tr.setAttribute("data-variant-id", vId);
+    const priceVal = (price !== null && price !== undefined && price !== "") ? price : "";
+    const billVal = (billRate !== null && billRate !== undefined && billRate !== "") ? billRate : "";
+    tr.innerHTML = `
+        <td style="padding:0.35rem 0.4rem; border-top:1px solid #e2e8f0;">
+            <input type="text" class="variant-name-inp" value="${escapeAttr(name)}" placeholder='e.g. Medium / S-9" / Black' style="width:100%; padding:0.35rem 0.5rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem; font-weight:600;">
+        </td>
+        <td style="padding:0.35rem 0.4rem; border-top:1px solid #e2e8f0;">
+            <input type="number" class="variant-price-inp" value="${escapeAttr(priceVal)}" min="0" step="0.01" placeholder="Same (Base)" style="width:100%; padding:0.35rem 0.5rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem;">
+        </td>
+        <td style="padding:0.35rem 0.4rem; border-top:1px solid #e2e8f0;">
+            <input type="number" class="variant-bill-inp" value="${escapeAttr(billVal)}" min="0" step="0.01" placeholder="Same (Base)" style="width:100%; padding:0.35rem 0.5rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem;">
+        </td>
+        <td style="padding:0.35rem 0.4rem; border-top:1px solid #e2e8f0; text-align:center;">
+            <button type="button" onclick="removeVariantOptionRow(this)" style="background:none; border:none; color:#ef4444; cursor:pointer; font-size:0.9rem;" title="Remove Option"><i class="fa-solid fa-trash-can"></i></button>
+        </td>
+    `;
+    tbody.appendChild(tr);
+}
+window.addVariantOptionRow = addVariantOptionRow;
+
+function removeVariantOptionRow(btn) {
+    const tr = btn && btn.closest ? btn.closest("tr") : null;
+    if (tr) tr.remove();
+}
+window.removeVariantOptionRow = removeVariantOptionRow;
+
+function applyVariantPreset(presetType) {
+    const modeSel = document.getElementById("stock-variant-mode");
+    const labelInp = document.getElementById("stock-variant-label");
+    const tbody = document.getElementById("stock-variants-tbody");
+    if (!tbody) return;
+    if (modeSel) modeSel.value = "custom";
+    toggleVariantFields();
+
+    if (tbody.children.length > 0) {
+        const hasFilled = Array.from(tbody.querySelectorAll(".variant-name-inp")).some(i => i.value.trim() !== "");
+        if (hasFilled && !confirm("Replace existing options with this preset?")) return;
+    }
+
+    tbody.innerHTML = "";
+    if (presetType === "trap") {
+        if (labelInp) labelInp.value = "Select Trap Size";
+        ['S-9"', 'S-12"', '4" P-Trap'].forEach((n, idx) => addVariantOptionRow(n, "", "", "v_trap_" + (idx + 1)));
+    } else if (presetType === "sink_quality") {
+        if (labelInp) labelInp.value = "Select Quality / Thickness";
+        ['Medium', 'Heavy', 'Premium'].forEach((n, idx) => addVariantOptionRow(n, "", "", "v_qual_" + (idx + 1)));
+    } else if (presetType === "quartz_colors") {
+        if (labelInp) labelInp.value = "Select Colour";
+        ['Matte Black', 'Charcoal Grey', 'Beige', 'Matte White'].forEach((n, idx) => addVariantOptionRow(n, "", "", "v_col_" + (idx + 1)));
+    }
+}
+window.applyVariantPreset = applyVariantPreset;
+
+function collectProductVariantsFromModal() {
+    const modeSel = document.getElementById("stock-variant-mode");
+    if (!modeSel || modeSel.value !== "custom") return [];
+    const rows = document.querySelectorAll("#stock-variants-tbody tr");
+    const result = [];
+    rows.forEach((tr, idx) => {
+        const nameInp = tr.querySelector(".variant-name-inp");
+        const priceInp = tr.querySelector(".variant-price-inp");
+        const billInp = tr.querySelector(".variant-bill-inp");
+        const name = nameInp ? nameInp.value.trim() : "";
+        if (!name) return;
+        const pVal = (priceInp && priceInp.value.trim() !== "") ? parseFloat(priceInp.value) : null;
+        const bVal = (billInp && billInp.value.trim() !== "") ? parseFloat(billInp.value) : null;
+        const vId = tr.getAttribute("data-variant-id") || ("v_" + Date.now().toString(36) + "_" + idx);
+        result.push({
+            id: vId,
+            name: name,
+            price: (!isNaN(pVal) && pVal !== null) ? pVal : null,
+            billRate: (!isNaN(bVal) && bVal !== null) ? bVal : null
+        });
+    });
+    return result;
+}
+
 function openAddProductModal() {
     document.getElementById("add-stock-form").reset();
     document.getElementById("edit-stock-id").value = "";
@@ -1342,6 +1450,16 @@ function openAddProductModal() {
         document.getElementById("stock-box-bill-rate").value = "";
     }
     toggleBoxFields();
+
+    if (document.getElementById("stock-variant-mode")) {
+        document.getElementById("stock-variant-mode").value = "none";
+    }
+    if (document.getElementById("stock-variant-label")) {
+        document.getElementById("stock-variant-label").value = "";
+    }
+    const variantsTbody = document.getElementById("stock-variants-tbody");
+    if (variantsTbody) variantsTbody.innerHTML = "";
+    toggleVariantFields();
 
     const tmplSelect = document.getElementById("stock-spec-template-select");
     const defaultTmpl = "toilet";
@@ -1425,6 +1543,22 @@ function openEditProductModal(id) {
     }
     toggleBoxFields();
 
+    const pVariants = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : (Array.isArray(p.variants) ? p.variants : []);
+    if (document.getElementById("stock-variant-mode")) {
+        document.getElementById("stock-variant-mode").value = pVariants.length > 0 ? "custom" : "none";
+    }
+    if (document.getElementById("stock-variant-label")) {
+        document.getElementById("stock-variant-label").value = p.variantLabel || "";
+    }
+    const editVariantsTbody = document.getElementById("stock-variants-tbody");
+    if (editVariantsTbody) {
+        editVariantsTbody.innerHTML = "";
+        pVariants.forEach(v => {
+            addVariantOptionRow(v.name || "", v.price !== undefined && v.price !== null ? v.price : "", v.billRate !== undefined && v.billRate !== null ? v.billRate : "", v.id || "");
+        });
+    }
+    toggleVariantFields();
+
     if (document.getElementById("stock-display-order")) {
         document.getElementById("stock-display-order").value = (p.displayOrder !== undefined) ? p.displayOrder : 100;
     }
@@ -1500,6 +1634,9 @@ function handleNewProduct(e) {
     const boxPriceVal = (pkgType === 'dual' && document.getElementById("stock-box-price").value !== '') ? parseFloat(document.getElementById("stock-box-price").value) : null;
     const boxBillRateVal = (pkgType === 'dual' && document.getElementById("stock-box-bill-rate").value !== '') ? parseFloat(document.getElementById("stock-box-bill-rate").value) : null;
 
+    const variantLabelVal = document.getElementById("stock-variant-label") ? document.getElementById("stock-variant-label").value.trim() : "";
+    const variantsListVal = typeof collectProductVariantsFromModal === 'function' ? collectProductVariantsFromModal() : [];
+
     const specFeaturesRaw = document.getElementById("stock-spec-features") ? document.getElementById("stock-spec-features").value.trim() : "";
     const specFeatures = specFeaturesRaw ? specFeaturesRaw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean) : [];
     const tmplSelect = document.getElementById("stock-spec-template-select");
@@ -1552,6 +1689,9 @@ function handleNewProduct(e) {
                 p.boxQty = boxQtyVal;
                 p.boxPrice = boxPriceVal;
                 p.boxBillRate = boxBillRateVal;
+                p.hasVariants = variantsListVal.length > 0;
+                p.variantLabel = variantsListVal.length > 0 ? (variantLabelVal || 'Select Option') : '';
+                p.variants = variantsListVal;
                 p.displayOrder = displayOrderVal;
                 p.isHot = isHotVal;
                 p.specs = specsObj;
@@ -1585,6 +1725,9 @@ function handleNewProduct(e) {
                 boxQty: boxQtyVal,
                 boxPrice: boxPriceVal,
                 boxBillRate: boxBillRateVal,
+                hasVariants: variantsListVal.length > 0,
+                variantLabel: variantsListVal.length > 0 ? (variantLabelVal || 'Select Option') : '',
+                variants: variantsListVal,
                 displayOrder: displayOrderVal,
                 isHot: isHotVal,
                 specs: specsObj,
@@ -2806,13 +2949,22 @@ const isStaff = document.title.includes('Staff') || window.location.pathname.inc
     prods.forEach(p => {
         const isDual = (p.packagingType === 'dual' || (p.boxQty && p.boxQty > 1));
         const activeUnit = isDual ? ((window.adminCardUnits && window.adminCardUnits[p.id]) || 'box') : 'pcs';
-        const pricing = getMerchantPricing(merchant, p, activeUnit);
-        const inCartItem = currentOrderItems.find(i => i.productId === p.id && (i.unit || 'pcs') === activeUnit);
+        const varsList = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : (Array.isArray(p.variants) ? p.variants.filter(v => v && v.name) : []);
+        const activeVar = varsList.length > 0
+            ? (varsList.find(v => v.id === ((window.adminCardVariants && window.adminCardVariants[p.id]) || '')) || varsList[0])
+            : null;
+        const activeVarId = activeVar ? activeVar.id : '';
+
+        const pricing = getMerchantPricing(merchant, p, activeUnit, activeVarId || null);
+        const inCartItem = currentOrderItems.find(i => i.productId === p.id && (i.unit || 'pcs') === activeUnit && (i.variantId || '') === activeVarId);
         const qty = inCartItem ? (inCartItem.orderQty !== undefined ? inCartItem.orderQty : inCartItem.qty) : 0;
         
         const anyInCart = currentOrderItems.some(i => i.productId === p.id);
-        const looseItem = currentOrderItems.find(i => i.productId === p.id && (!i.unit || i.unit === 'pcs'));
-        const boxItem = currentOrderItems.find(i => i.productId === p.id && i.unit === 'box');
+        const looseItem = currentOrderItems.find(i => i.productId === p.id && (!i.unit || i.unit === 'pcs') && (i.variantId || '') === activeVarId);
+        const boxItem = currentOrderItems.find(i => i.productId === p.id && i.unit === 'box' && (i.variantId || '') === activeVarId);
+        const varCartParts = currentOrderItems
+            .filter(i => i.productId === p.id && i.variantName && i.qty > 0)
+            .map(i => `${i.variantName}: ${i.orderQty !== undefined ? i.orderQty : i.qty}`);
 
         const imgList = (p.images && p.images.length > 0) ? p.images : (p.image ? [p.image] : (p.imagesBase64 && p.imagesBase64.length > 0 ? p.imagesBase64 : []));
         const imgHtml = imgList.length > 0
@@ -2820,7 +2972,9 @@ const isStaff = document.title.includes('Staff') || window.location.pathname.inc
             : getAdminSVG(p.category);
 
         let dualCartSummary = '';
-        if (isDual && (looseItem || boxItem)) {
+        if (varCartParts.length > 0) {
+            dualCartSummary = `<div style="font-size:0.68rem; color:#1d4ed8; background:#eff6ff; padding:2px 6px; border-radius:4px; margin-top:3px; font-weight:700;">Cart: ${varCartParts.join(' + ')}</div>`;
+        } else if (isDual && (looseItem || boxItem)) {
             const parts = [];
             if (boxItem && boxItem.orderQty > 0) parts.push(`📦 ${boxItem.orderQty} Box (${boxItem.qty} pcs)`);
             if (looseItem && looseItem.orderQty > 0) parts.push(`${looseItem.orderQty} Pcs`);
@@ -2835,6 +2989,17 @@ const isStaff = document.title.includes('Staff') || window.location.pathname.inc
             return `<span style="display:inline-block; font-size:0.65rem; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:3px; padding:1px 4px; font-weight:700;">\u2B50 Premium</span>`;
         })();
         const materialSpecText = p.material ? `${p.material} | ` : '';
+
+        const variantToggleHtml = varsList.length > 0 ? `
+            <div style="margin:4px 0;">
+                <div style="font-size:0.65rem; font-weight:800; color:#475569; margin-bottom:2px; text-transform:uppercase;">${p.variantLabel || 'Select Option'}:</div>
+                <div style="display:flex; flex-wrap:wrap; gap:3px; background:#f1f5f9; padding:3px; border-radius:6px;">
+                    ${varsList.map(v => `
+                        <button type="button" onclick="event.stopPropagation(); setAdminCardVariant('${p.id}', '${v.id}')" style="flex:1; min-width:fit-content; border:none; padding:3px 6px; font-size:0.72rem; border-radius:4px; cursor:pointer; font-weight:700; ${activeVarId === v.id ? 'background:#0e254f; color:#fff;' : 'background:transparent; color:#475569;'}">${v.name}</button>
+                    `).join('')}
+                </div>
+            </div>
+        ` : '';
 
         const card = document.createElement('div');
         card.className = `catalog-card ${anyInCart ? 'in-cart' : ''}`;
@@ -2851,6 +3016,7 @@ const isStaff = document.title.includes('Staff') || window.location.pathname.inc
                 </div>
                 ${dualCartSummary}
             </div>
+            ${variantToggleHtml}
             ${isDual ? `
                 <div style="display:flex; gap:4px; margin:4px 0; background:#f1f5f9; padding:2px; border-radius:6px;">
                     <button type="button" class="unit-toggle-btn" onclick="setAdminCardUnit('${p.id}', 'box')" style="flex:1; border:none; padding:3px 4px; font-size:0.75rem; border-radius:4px; cursor:pointer; font-weight:600; ${activeUnit === 'box' ? 'background:#2563eb; color:#fff; box-shadow:0 1px 2px rgba(0,0,0,0.1);' : 'background:transparent; color:#64748b;'}">📦 Box (${p.boxQty})</button>
@@ -2871,9 +3037,9 @@ const isStaff = document.title.includes('Staff') || window.location.pathname.inc
                 </div>
             `}
             <div class="qty-adjuster-group">
-                <button type="button" class="qty-adj-btn" onclick="event.stopPropagation(); adminQtyChange('${p.id}', -1, '${activeUnit}')">−</button>
-                <input type="number" class="qty-adj-val" id="aqty-${p.id}" value="${qty}" onchange="adminQtySet('${p.id}', this.value, '${activeUnit}')" onclick="event.stopPropagation()">
-                <button type="button" class="qty-adj-btn" onclick="event.stopPropagation(); adminQtyChange('${p.id}', +1, '${activeUnit}')">+</button>
+                <button type="button" class="qty-adj-btn" onclick="event.stopPropagation(); adminQtyChange('${p.id}', -1, '${activeUnit}', '${activeVarId}')">−</button>
+                <input type="number" class="qty-adj-val" id="aqty-${p.id}" value="${qty}" onchange="adminQtySet('${p.id}', this.value, '${activeUnit}', '${activeVarId}')" onclick="event.stopPropagation()">
+                <button type="button" class="qty-adj-btn" onclick="event.stopPropagation(); adminQtyChange('${p.id}', +1, '${activeUnit}', '${activeVarId}')">+</button>
             </div>
             ${activeUnit === 'box' && qty > 0 ? `<div style="text-align:center; font-size:0.7rem; color:#2563eb; margin-top:2px; font-weight:600;">= ${qty * p.boxQty} total pcs</div>` : ''}
         `;
@@ -2897,7 +3063,14 @@ function getAdminSVG(category) {
     return icons[category] || icons['Ceramic Sanitary Ware'];
 }
 
-function adminQtySet(prodId, value, unit = 'pcs') {
+function setAdminCardVariant(prodId, variantId) {
+    window.adminCardVariants = window.adminCardVariants || {};
+    window.adminCardVariants[prodId] = variantId;
+    renderOrderCatalog();
+}
+window.setAdminCardVariant = setAdminCardVariant;
+
+function adminQtySet(prodId, value, unit = 'pcs', variantId = '') {
     const sel = document.getElementById("order-merchant-select");
     const merchantId = sel ? sel.value : "";
     const merchant = (state.merchants || []).find(m => m.id === merchantId);
@@ -2910,6 +3083,9 @@ function adminQtySet(prodId, value, unit = 'pcs') {
 
     const prod = (state.products || []).find(p => p.id === prodId);
     if (!prod) return;
+
+    const varId = variantId || '';
+    const activeVar = (varId && typeof getProductVariant === 'function') ? getProductVariant(prod, varId) : null;
 
     let newOrderQty = parseInt(value, 10);
     if (isNaN(newOrderQty) || newOrderQty < 0) newOrderQty = 0;
@@ -2938,22 +3114,25 @@ function adminQtySet(prodId, value, unit = 'pcs') {
         }
     }
 
-    let existing = currentOrderItems.find(i => i.productId === prodId && (i.unit || 'pcs') === unit);
+    let existing = currentOrderItems.find(i => i.productId === prodId && (i.unit || 'pcs') === unit && (i.variantId || '') === varId);
 
     if (newOrderQty === 0 && existing) {
-        currentOrderItems = currentOrderItems.filter(i => !(i.productId === prodId && (i.unit || 'pcs') === unit));
+        currentOrderItems = currentOrderItems.filter(i => !(i.productId === prodId && (i.unit || 'pcs') === unit && (i.variantId || '') === varId));
     } else if (newOrderQty > 0 && existing) {
         existing.orderQty = newOrderQty;
         existing.qty = totalPcs;
     } else if (newOrderQty > 0) {
-        const pricing = getMerchantPricing(merchant, prod, unit);
+        const pricing = getMerchantPricing(merchant, prod, unit, varId || null);
         const itemWeight = (prod.weight && prod.weight > 0) ? prod.weight : ((prod.model && prod.model.toLowerCase().includes('one piece')) ? 38 : 15);
         currentOrderItems.push({
             productId: prodId,
             unit: unit,
+            variantId: varId || null,
+            variantName: activeVar ? activeVar.name : '',
             orderQty: newOrderQty,
             boxQty: boxMultiplier,
-            model: prod.model,
+            model: activeVar ? `${prod.model} [${activeVar.name}]` : prod.model,
+            baseModel: prod.model,
             grade: prod.grade || '',
             colour: prod.colour || '',
             category: prod.category || 'Uncategorized',
@@ -2968,7 +3147,7 @@ function adminQtySet(prodId, value, unit = 'pcs') {
     renderOrderTable();
 }
 
-function adminQtyChange(prodId, delta, unit = 'pcs') {
+function adminQtyChange(prodId, delta, unit = 'pcs', variantId = '') {
     const sel = document.getElementById("order-merchant-select");
     const merchantId = sel ? sel.value : "";
     const merchant = (state.merchants || []).find(m => m.id === merchantId);
@@ -2982,10 +3161,11 @@ function adminQtyChange(prodId, delta, unit = 'pcs') {
     const prod = (state.products || []).find(p => p.id === prodId);
     if (!prod) return;
 
-    let existing = currentOrderItems.find(i => i.productId === prodId && (i.unit || 'pcs') === unit);
+    const varId = variantId || '';
+    let existing = currentOrderItems.find(i => i.productId === prodId && (i.unit || 'pcs') === unit && (i.variantId || '') === varId);
     const currentQty = existing ? (existing.orderQty !== undefined ? existing.orderQty : existing.qty) : 0;
     const newQty = Math.max(0, currentQty + delta);
-    adminQtySet(prodId, newQty, unit);
+    adminQtySet(prodId, newQty, unit, varId);
 }
 
 window.adminQtyChange = adminQtyChange;
@@ -3036,7 +3216,7 @@ function renderOrderTable() {
                     <td>${index++}</td>
                     <td style="padding:0.3rem;"><b>${item.model}</b><br><small style="color:#64748b;">${[item.grade, item.colour].filter(Boolean).join(' / ')}</small></td>
                     <td>${unitBadge}</td>
-                    <td><button type="button" onclick="removeOrderItem('${item.productId}', '${item.unit || 'pcs'}')" style="border:none; background:none; cursor:pointer; color:#dc2626; font-size:0.8rem;"><i class="fa-solid fa-xmark"></i></button></td>
+                    <td><button type="button" onclick="removeOrderItem('${item.productId}', '${item.unit || 'pcs'}', '${item.variantId || ''}')" style="border:none; background:none; cursor:pointer; color:#dc2626; font-size:0.8rem;"><i class="fa-solid fa-xmark"></i></button></td>
                 `;
             } else if (isMasterAdmin) {
                 tr.innerHTML = `
@@ -3047,7 +3227,7 @@ function renderOrderTable() {
                     <td>₹${item.billRate}</td>
                     <td class="num-col">₹${billAmt.toLocaleString('en-IN')}</td>
                     <td class="num-col">₹${cashAmt.toLocaleString('en-IN')}</td>
-                    <td><button type="button" onclick="removeOrderItem('${item.productId}', '${item.unit || 'pcs'}')" style="border:none; background:none; cursor:pointer; color:#dc2626; font-size:0.8rem;"><i class="fa-solid fa-xmark"></i></button></td>
+                    <td><button type="button" onclick="removeOrderItem('${item.productId}', '${item.unit || 'pcs'}', '${item.variantId || ''}')" style="border:none; background:none; cursor:pointer; color:#dc2626; font-size:0.8rem;"><i class="fa-solid fa-xmark"></i></button></td>
                 `;
             } else {
                 // Admin Portal (White Book only)
@@ -3057,7 +3237,7 @@ function renderOrderTable() {
                     <td>${unitBadge}</td>
                     <td>₹${item.billRate}</td>
                     <td class="num-col">₹${billAmt.toLocaleString('en-IN')}</td>
-                    <td><button type="button" onclick="removeOrderItem('${item.productId}', '${item.unit || 'pcs'}')" style="border:none; background:none; cursor:pointer; color:#dc2626; font-size:0.8rem;"><i class="fa-solid fa-xmark"></i></button></td>
+                    <td><button type="button" onclick="removeOrderItem('${item.productId}', '${item.unit || 'pcs'}', '${item.variantId || ''}')" style="border:none; background:none; cursor:pointer; color:#dc2626; font-size:0.8rem;"><i class="fa-solid fa-xmark"></i></button></td>
                 `;
             }
             tbody.appendChild(tr);
@@ -3066,8 +3246,9 @@ function renderOrderTable() {
     calculateOrderSummary();
 }
 
-function removeOrderItem(prodId, unit = 'pcs') {
-    currentOrderItems = currentOrderItems.filter(i => !(i.productId === prodId && (i.unit || 'pcs') === unit));
+function removeOrderItem(prodId, unit = 'pcs', variantId = '') {
+    const varId = variantId || '';
+    currentOrderItems = currentOrderItems.filter(i => !(i.productId === prodId && (i.unit || 'pcs') === unit && (i.variantId || '') === varId));
     renderOrderCatalog();
     renderOrderTable();
 }

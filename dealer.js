@@ -88,7 +88,9 @@
         }
 
         container.innerHTML = results.map(p => {
-            const pricing = dealerMerchant ? getMerchantPricing(dealerMerchant, p) : { price: (p.price !== undefined ? p.price : (p.basePrice || 0)), billRate: p.billRate || 0 };
+            const varsList = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : [];
+            const activeVar = varsList.length > 0 ? (varsList.find(v => window.dealerCardVariants && v.id === window.dealerCardVariants[p.id]) || varsList[0]) : null;
+            const pricing = dealerMerchant ? getMerchantPricing(dealerMerchant, p, 'pcs', activeVar ? activeVar.id : null) : getMerchantPricing(null, p, 'pcs', activeVar ? activeVar.id : null);
             const imgList = (p.imagesBase64 && p.imagesBase64.length > 0) ? p.imagesBase64 : (p.imageBase64 ? [p.imageBase64] : []);
             let imageHtml = '';
             if (imgList.length > 0) {
@@ -599,11 +601,15 @@
         }
 
         const cartEntries = Object.entries(dealerCart);
-        const inquiryItems = cartEntries.map(([id, qty]) => {
-            const p = state.products.find(x => x.id === id);
+        const inquiryItems = cartEntries.map(([cartKey, qty]) => {
+            const parsed = (typeof parseCartKey === 'function') ? parseCartKey(cartKey) : { prodId: cartKey, variantId: null };
+            const p = state.products.find(x => x.id === parsed.prodId);
+            const v = (p && parsed.variantId && typeof getProductVariant === 'function') ? getProductVariant(p, parsed.variantId) : null;
             return {
-                productId: id,
-                model: p ? p.model : 'Item',
+                productId: parsed.prodId,
+                variantId: v ? v.id : null,
+                variantName: v ? v.name : '',
+                model: p ? (v ? `${p.model} [${v.name}]` : p.model) : 'Item',
                 grade: p ? p.grade : '',
                 colour: p ? p.colour : '',
                 qty: qty
@@ -1204,7 +1210,12 @@
         
         dealerCart = {};
         (ord.items || []).forEach(i => {
-            dealerCart[i.productId] = i.qty;
+            const u = i.unit || 'pcs';
+            const key = i.variantId
+                ? `${i.productId}:${u}::v::${i.variantId}`
+                : (u === 'box' ? `${i.productId}:box` : i.productId);
+            const q = i.orderQty !== undefined ? i.orderQty : i.qty;
+            dealerCart[key] = (dealerCart[key] || 0) + q;
         });
         localStorage.setItem("bms_dealer_cart", JSON.stringify(dealerCart));
         state.orders.splice(ordIndex, 1);
@@ -1582,6 +1593,31 @@ function renderDealerGradePills() {
     }
     window.setDealerCardUnit = setDealerCardUnit;
 
+    window.dealerCardVariants = window.dealerCardVariants || {};
+    function setDealerCardVariant(prodId, variantId) {
+        window.dealerCardVariants = window.dealerCardVariants || {};
+        window.dealerCardVariants[prodId] = variantId;
+        renderDealerCatalog();
+    }
+    window.setDealerCardVariant = setDealerCardVariant;
+
+    function getVariantColorSwatchHtml(variantName) {
+        if (!variantName) return '';
+        const low = String(variantName).toLowerCase();
+        let hex = '';
+        if (low.includes('black')) hex = '#111827';
+        else if (low.includes('charcoal') || low.includes('grey') || low.includes('gray')) hex = '#64748b';
+        else if (low.includes('white')) hex = '#ffffff';
+        else if (low.includes('ivory') || low.includes('cream')) hex = '#fefce8';
+        else if (low.includes('beige') || low.includes('sand')) hex = '#d6d3d1';
+        else if (low.includes('coffee') || low.includes('brown') || low.includes('walnut')) hex = '#78350f';
+        else if (low.includes('gold')) hex = '#d97706';
+        else if (low.includes('silver')) hex = '#cbd5e1';
+        else if (low.includes('blue')) hex = '#2563eb';
+        if (!hex) return '';
+        return `<span style="display:inline-block; width:9px; height:9px; border-radius:50%; background:${hex}; border:1px solid rgba(15,23,42,0.3); margin-right:4px; vertical-align:middle;"></span>`;
+    }
+
     function renderDealerCatalog() {
         const container = document.getElementById('dealer-catalog-left');
         if (!container) return;
@@ -1643,21 +1679,40 @@ function renderDealerGradePills() {
             function buildDealerProductCard(p) {
                 const isDual = (p.packagingType === 'dual' || (p.boxQty && p.boxQty > 1));
                 const activeUnit = isDual ? ((window.dealerCardUnits && window.dealerCardUnits[p.id]) || 'box') : 'pcs';
-                const pricing = dealerMerchant 
-                    ? getMerchantPricing(dealerMerchant, p, activeUnit) 
-                    : { 
-                        price: (isDual && activeUnit === 'box') ? (p.boxPrice !== undefined ? p.boxPrice : p.price) : (p.price !== undefined ? p.price : (p.basePrice || 0)), 
-                        billRate: (isDual && activeUnit === 'box') ? (p.boxBillRate !== undefined ? p.boxBillRate : p.billRate) : (p.billRate || 0) 
-                    };
 
-                const activeCartKey = isDual ? `${p.id}:${activeUnit}` : p.id;
+                const varsList = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : [];
+                const activeVar = varsList.length > 0
+                    ? (varsList.find(v => window.dealerCardVariants && v.id === window.dealerCardVariants[p.id]) || varsList[0])
+                    : null;
+                const activeVarId = activeVar ? activeVar.id : null;
+
+                const pricing = dealerMerchant 
+                    ? getMerchantPricing(dealerMerchant, p, activeUnit, activeVarId) 
+                    : getMerchantPricing(null, p, activeUnit, activeVarId);
+
+                const activeCartKey = (typeof buildCartKey === 'function')
+                    ? buildCartKey(p.id, activeUnit, activeVarId)
+                    : (activeVarId ? `${p.id}:${activeUnit}::v::${activeVarId}` : (isDual ? `${p.id}:${activeUnit}` : p.id));
                 const activeQty = dealerCart[activeCartKey] || 0;
 
-                const looseKey = isDual ? `${p.id}:pcs` : p.id;
-                const boxKey = `${p.id}:box`;
+                const looseKey = activeVarId ? `${p.id}:pcs::v::${activeVarId}` : (isDual ? `${p.id}:pcs` : p.id);
+                const boxKey = activeVarId ? `${p.id}:box::v::${activeVarId}` : `${p.id}:box`;
                 const looseQty = dealerCart[looseKey] || 0;
                 const boxCount = dealerCart[boxKey] || 0;
-                const isAnyInCart = (activeQty > 0) || (looseQty > 0) || (boxCount > 0);
+
+                // Summarize any variants of this product currently in dealerCart
+                const varCartParts = [];
+                if (varsList.length > 0) {
+                    varsList.forEach(v => {
+                        const vPcsKey = `${p.id}:pcs::v::${v.id}`;
+                        const vBoxKey = `${p.id}:box::v::${v.id}`;
+                        const qPcs = dealerCart[vPcsKey] || 0;
+                        const qBox = dealerCart[vBoxKey] || 0;
+                        if (qBox > 0 && isDual) varCartParts.push(`${v.name}: ${qBox} Box`);
+                        if (qPcs > 0) varCartParts.push(`${v.name}: ${qPcs} pcs`);
+                    });
+                }
+                const isAnyInCart = (activeQty > 0) || (looseQty > 0) || (boxCount > 0) || (varCartParts.length > 0);
 
                 const imgList = (p.imagesBase64 && p.imagesBase64.length > 0) ? p.imagesBase64 : (p.imageBase64 ? [p.imageBase64] : []);
                 
@@ -1735,6 +1790,20 @@ function renderDealerGradePills() {
 
                 const specDetails = [p.colour, p.finishType].filter(Boolean).join(' • ') || (sscType ? `Bowl: ${sscType}` : '');
 
+                const variantsHtml = varsList.length > 0 ? `
+                    <div style="margin: 0.35rem 0;">
+                        <div style="font-size:0.68rem; font-weight:800; color:#475569; margin-bottom:3px; text-transform:uppercase; letter-spacing:0.3px;">${p.variantLabel || 'Select Option'}:</div>
+                        <div style="display:flex; flex-wrap:wrap; gap:4px; background:#f1f5f9; padding:3px; border-radius:6px;">
+                            ${varsList.map(v => {
+                                const isSel = (activeVarId === v.id);
+                                const vQty = (dealerCart[`${p.id}:pcs::v::${v.id}`] || 0) + (dealerCart[`${p.id}:box::v::${v.id}`] || 0);
+                                const swatch = getVariantColorSwatchHtml(v.name);
+                                return `<button type="button" onclick="event.stopPropagation(); setDealerCardVariant('${p.id}', '${v.id}')" style="flex:1; min-width:fit-content; border:none; padding:4px 7px; font-size:0.74rem; border-radius:4px; cursor:pointer; font-weight:700; ${isSel ? 'background:#0e254f; color:#fff; box-shadow:0 1px 2px rgba(0,0,0,0.12);' : 'background:transparent; color:#475569;'}">${swatch}${v.name}${vQty > 0 ? ` <span style="opacity:0.85;">(${vQty})</span>` : ''}</button>`;
+                            }).join('')}
+                        </div>
+                    </div>
+                ` : '';
+
                 const card = document.createElement('div');
                 card.className = `dealer-prod-card ${isAnyInCart ? 'in-cart' : ''}`;
                 card.id = `dcard-${p.id}`;
@@ -1748,11 +1817,16 @@ function renderDealerGradePills() {
                     <button type="button" class="dealer-specs-btn" onclick="event.stopPropagation(); openProductSpecsModal('${p.id}')">
                         <i class="fa-solid fa-circle-info"></i> View Details
                     </button>
-                    ${(isDual && (boxCount > 0 || looseQty > 0)) ? `
+                    ${variantsHtml}
+                    ${varCartParts.length > 0 ? `
+                        <div style="font-size:0.68rem; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; padding:2px 6px; margin:3px 0; font-weight:700;">
+                            Cart: ${varCartParts.join(' + ')}
+                        </div>
+                    ` : ((isDual && (boxCount > 0 || looseQty > 0)) ? `
                         <div style="font-size:0.68rem; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; padding:2px 6px; margin:3px 0; font-weight:700;">
                             Cart: ${[boxCount > 0 ? `📦 ${boxCount} Box (${boxCount * p.boxQty} pcs)` : '', looseQty > 0 ? `${looseQty} Pcs` : ''].filter(Boolean).join(' + ')}
                         </div>
-                    ` : ''}
+                    ` : '')}
                     ${isDual ? `
                         <div style="display:flex; gap:4px; margin:0.35rem 0; background:#f1f5f9; padding:2px; border-radius:6px; box-sizing:border-box; width:100%;">
                             <button type="button" onclick="setDealerCardUnit('${p.id}', 'box')" style="flex:1; border:none; padding:4px 4px; font-size:0.75rem; border-radius:4px; cursor:pointer; font-weight:700; ${activeUnit === 'box' ? 'background:#0e254f; color:#fff;' : 'background:transparent; color:#64748b;'}">📦 Box (${p.boxQty})</button>
@@ -2123,7 +2197,7 @@ function renderDealerGradePills() {
         const offerCartItems = [];
 
         cartItems.forEach(([cartKey, qty]) => {
-            const { prodId, unit, isOffer, offerId } = parseCartKey(cartKey);
+            const { prodId, unit, variantId, isOffer, offerId } = parseCartKey(cartKey);
             if (isOffer) {
                 const offer = (state.offers || []).find(o => o.id === offerId);
                 if (offer) {
@@ -2135,7 +2209,7 @@ function renderDealerGradePills() {
             if (!prod) return;
             const cat = prod.category || 'Uncategorized';
             if (!groupedCart[cat]) groupedCart[cat] = [];
-            groupedCart[cat].push({ prod, qty, unit, cartKey });
+            groupedCart[cat].push({ prod, qty, unit, variantId, cartKey });
         });
 
         // 1. Regular Product Categories (Standard Blue Category Header & Regular Rate)
@@ -2149,15 +2223,13 @@ function renderDealerGradePills() {
             itemsContainer.style = "border:1px solid #cbd5e1; border-top:none; border-radius:0 0 6px 6px; padding:0.55rem; margin-bottom:0.6rem; background:#fff;";
 
             groupedCart[cat].forEach(itemData => {
-                const { prod, qty, unit, cartKey } = itemData;
+                const { prod, qty, unit, variantId, cartKey } = itemData;
                 const isBox = (unit === 'box' && prod.boxQty && prod.boxQty > 1);
                 const totalPcs = isBox ? (qty * prod.boxQty) : qty;
+                const activeVar = (variantId && typeof getProductVariant === 'function') ? getProductVariant(prod, variantId) : null;
                 const pricing = dealerMerchant 
-                    ? getMerchantPricing(dealerMerchant, prod, unit) 
-                    : { 
-                        price: (isBox ? (prod.boxPrice !== undefined ? prod.boxPrice : prod.price) : (prod.price !== undefined ? prod.price : (prod.basePrice || 0))), 
-                        billRate: (isBox ? (prod.boxBillRate !== undefined ? prod.boxBillRate : prod.billRate) : (prod.billRate || 0)) 
-                    };
+                    ? getMerchantPricing(dealerMerchant, prod, unit, variantId) 
+                    : getMerchantPricing(null, prod, unit, variantId);
                 
                 const itemBill = totalPcs * pricing.billRate;
                 const itemCash = totalPcs * (pricing.price - pricing.billRate);
@@ -2176,6 +2248,7 @@ function renderDealerGradePills() {
                     <div style="flex:1;">
                         <div class="dealer-cart-row-name">
                             ${prod.model}
+                            ${activeVar ? `<span style="display:inline-block; font-size:0.72rem; font-weight:800; color:#0e254f; background:#fef3c7; border:1px solid #fcd34d; border-radius:4px; padding:1px 6px; margin-left:4px;">${activeVar.name}</span>` : ''}
                             <span style="display:inline-block; font-size:0.68rem; font-weight:700; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:3px; padding:1px 5px; margin-left:4px;">${prod.grade || 'Premium'}</span>
                             ${prod.material ? `<span style="display:inline-block; font-size:0.65rem; color:#475569; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:3px; padding:1px 4px; margin-left:2px;">${prod.material}</span>` : ''}
                             ${isBox ? `<span style="display:inline-block; font-size:0.7rem; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:3px; padding:1px 6px; margin-left:4px; font-weight:700;">📦 ${qty} Box (${totalPcs} pcs)</span>` : ''}
@@ -2317,7 +2390,7 @@ function renderDealerGradePills() {
         let totalItems = 0;
 
         cartItems.forEach(([cartKey, qty]) => {
-            const { prodId, unit, isOffer, offerId } = parseCartKey(cartKey);
+            const { prodId, unit, variantId, isOffer, offerId } = parseCartKey(cartKey);
             if (isOffer) {
                 const offer = (state.offers || []).find(o => o.id === offerId);
                 if (!offer) return;
@@ -2358,7 +2431,8 @@ function renderDealerGradePills() {
             if (!prod) return;
             const isBox = (unit === 'box' && prod.boxQty && prod.boxQty > 1);
             const totalPcs = isBox ? (qty * prod.boxQty) : qty;
-            const pricing = getMerchantPricing(dealerMerchant, prod, unit);
+            const activeVar = (variantId && typeof getProductVariant === 'function') ? getProductVariant(prod, variantId) : null;
+            const pricing = getMerchantPricing(dealerMerchant, prod, unit, variantId);
 
             const billAmt = totalPcs * pricing.billRate;
             const cashAmt = totalPcs * (pricing.price - pricing.billRate);
@@ -2372,10 +2446,13 @@ function renderDealerGradePills() {
             orderItems.push({
                 productId: prodId,
                 unit: isBox ? 'box' : 'pcs',
+                variantId: activeVar ? activeVar.id : null,
+                variantName: activeVar ? activeVar.name : '',
                 orderQty: qty,
                 boxQty: isBox ? prod.boxQty : 1,
                 category: prod.category || 'Uncategorized',
-                model: prod.model,
+                model: activeVar ? `${prod.model} [${activeVar.name}]` : prod.model,
+                baseModel: prod.model,
                 grade: prod.grade || 'Premium',
                 material: prod.material || '',
                 colour: prod.colour,
@@ -2952,6 +3029,7 @@ window.dealerQtyChange = dealerQtyChange;
 window.dealerQtySet = dealerQtySet;
 window.parseCartKey = parseCartKey;
 window.setDealerCardUnit = setDealerCardUnit;
+window.setDealerCardVariant = setDealerCardVariant;
 
 // ==========================================
 // DEALER SPECIAL OFFERS LOGIC
@@ -3260,6 +3338,13 @@ function openProductSpecsModal(prodId) {
         }
 
         // 2. Custom Specifications (Option 3)
+        const modalVars = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : [];
+        if (modalVars.length > 0) {
+            rows.unshift({
+                label: p.variantLabel || 'Available Options',
+                value: modalVars.map(v => v.name).join(' • ')
+            });
+        }
         if (Array.isArray(specs.customSpecs)) {
             specs.customSpecs.forEach(cs => {
                 if (cs && cs.label && cs.value && String(cs.value).trim() !== '') {
