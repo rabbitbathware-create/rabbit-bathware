@@ -1774,7 +1774,7 @@ function escapeHtml(str) {
 }
 window.escapeHtml = escapeHtml;
 
-// Auto-convert Dimensions between Millimeters (mm) and Inches (in)
+// Auto-convert Dimensions between Millimeters (mm) and Inches (in) using 1 inch = 25 mm standard
 function convertDimensionsMmToInches(mmStr) {
     if (!mmStr || typeof mmStr !== 'string') return '';
     const trimmed = mmStr.trim();
@@ -1784,8 +1784,9 @@ function convertDimensionsMmToInches(mmStr) {
     const converted = matches.map(n => {
         const val = parseFloat(n);
         if (isNaN(val) || val <= 0) return null;
-        const inVal = val / 25.4;
-        return (Math.round(inVal * 10) / 10).toFixed(1) + '"';
+        const inVal = val / 25;
+        const cleanVal = Number((Math.round(inVal * 10) / 10).toFixed(1));
+        return cleanVal + '"';
     }).filter(Boolean);
     if (converted.length === 0) return '';
     return converted.join(' x ');
@@ -1801,7 +1802,7 @@ function convertDimensionsInchesToMm(inchStr) {
     const converted = matches.map(n => {
         const val = parseFloat(n);
         if (isNaN(val) || val <= 0) return null;
-        return Math.round(val * 25.4);
+        return Math.round(val * 25);
     }).filter(v => v !== null && v > 0);
     if (converted.length === 0) return '';
     return converted.join(' x ') + ' mm';
@@ -1871,7 +1872,7 @@ function setupDimensionAutoConverter() {
         if (!val) return;
         const matches = val.match(/\d+(?:\.\d+)?/g);
         if (matches && matches.length > 0 && !val.includes('"')) {
-            inInput.value = matches.map(n => parseFloat(n).toFixed(1) + '"').join(" x ");
+            inInput.value = matches.map(n => Number(parseFloat(n).toFixed(1)) + '"').join(" x ");
         }
         const converted = convertDimensionsInchesToMm(inInput.value);
         if (converted) {
@@ -1900,9 +1901,9 @@ function renderStockSpecFields(templateId, values = {}) {
             const v1 = values[f1.key] !== undefined ? values[f1.key] : "";
             let hint1 = "";
             if (f1.key === 'dimensionsMm') {
-                hint1 = `<span style="font-size:0.68rem; color:#38bdf8; font-weight:600;"><i class="fa-solid fa-arrows-rotate"></i> Auto-converts to Inches</span>`;
+                hint1 = `<span style="font-size:0.68rem; color:#38bdf8; font-weight:600;"><i class="fa-solid fa-arrows-rotate"></i> Auto-converts to Inches (÷25)</span>`;
             } else if (f1.key === 'dimensionsInches') {
-                hint1 = `<span style="font-size:0.68rem; color:#38bdf8; font-weight:600;"><i class="fa-solid fa-arrows-rotate"></i> Auto-converts to mm</span>`;
+                hint1 = `<span style="font-size:0.68rem; color:#38bdf8; font-weight:600;"><i class="fa-solid fa-arrows-rotate"></i> Auto-converts to mm (×25)</span>`;
             }
             html += `
                 <div class="form-group">
@@ -1918,9 +1919,9 @@ function renderStockSpecFields(templateId, values = {}) {
             const v2 = values[f2.key] !== undefined ? values[f2.key] : "";
             let hint2 = "";
             if (f2.key === 'dimensionsMm') {
-                hint2 = `<span style="font-size:0.68rem; color:#38bdf8; font-weight:600;"><i class="fa-solid fa-arrows-rotate"></i> Auto-converts to Inches</span>`;
+                hint2 = `<span style="font-size:0.68rem; color:#38bdf8; font-weight:600;"><i class="fa-solid fa-arrows-rotate"></i> Auto-converts to Inches (÷25)</span>`;
             } else if (f2.key === 'dimensionsInches') {
-                hint2 = `<span style="font-size:0.68rem; color:#38bdf8; font-weight:600;"><i class="fa-solid fa-arrows-rotate"></i> Auto-converts to mm</span>`;
+                hint2 = `<span style="font-size:0.68rem; color:#38bdf8; font-weight:600;"><i class="fa-solid fa-arrows-rotate"></i> Auto-converts to mm (×25)</span>`;
             }
             html += `
                 <div class="form-group">
