@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=1160">
     <title>Rabbit World — Product Catalog & Digital Order Pad</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800;900&family=Syncopate:wght@700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Outfit:wght@300;400;500;600;700;800;900&family=Syncopate:wght@700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     
     <!-- Firebase for live product sync -->
@@ -33,7 +33,7 @@
             background-color: var(--bg-page);
             color: var(--text-main);
             line-height: 1.5;
-            padding-bottom: 95px;
+            padding-bottom: 115px;
         }
 
         /* TOP BRAND NAVBAR (Matches Main Website Typography) */
@@ -78,10 +78,6 @@
             text-transform: uppercase;
             margin-top: 3px;
             white-space: nowrap;
-        }
-        @media (max-width: 640px) {
-            .nav-brand-title { font-size: 1.05rem; letter-spacing: 0.16em; }
-            .nav-brand-subtitle { font-size: 0.58rem; letter-spacing: 0.12em; }
         }
 
         .btn-pdf-print {
@@ -170,16 +166,156 @@
             border-color: var(--brand-navy);
         }
 
+        /* DEALER-PORTAL MATCHING FILTER BARS & GROUPED HEADERS */
+        .catalog-filter-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            margin-top: 0.65rem;
+            background: #ffffff;
+            padding: 0.6rem 0.9rem;
+            border-radius: 10px;
+            border: 1px solid var(--border-light);
+            max-width: 100%;
+            box-sizing: border-box;
+        }
+        .catalog-filter-bar > * {
+            min-width: 0;
+        }
+        .catalog-search-wrap {
+            position: relative;
+            flex: 0 1 250px;
+            min-width: 180px;
+            max-width: 300px;
+        }
+        .catalog-search-wrap i {
+            position: absolute;
+            left: 11px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #94a3b8;
+            font-size: 0.82rem;
+        }
+        .catalog-search-wrap input {
+            width: 100%;
+            padding: 0.42rem 0.75rem 0.42rem 2rem;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            font-family: 'Outfit', sans-serif;
+            font-size: 0.82rem;
+            color: var(--brand-navy);
+            outline: none;
+        }
+        .catalog-search-wrap input:focus {
+            border-color: var(--brand-navy);
+        }
+        .dealer-cat-section-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 2px solid #0e254f;
+            padding-bottom: 0.5rem;
+            margin-top: 1.75rem;
+            margin-bottom: 1rem;
+        }
+        .dealer-cat-section-header:first-child {
+            margin-top: 0.25rem;
+        }
+        .dealer-cat-title {
+            font-family: 'Cinzel', serif;
+            font-size: 1.25rem;
+            font-weight: 700;
+            color: #0e254f;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+        .dealer-cat-count {
+            font-size: 0.78rem;
+            font-weight: 700;
+            background: #e0f2fe;
+            color: #0369a1;
+            padding: 0.2rem 0.65rem;
+            border-radius: 12px;
+        }
+        .dealer-subcat-section-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: #ffffff;
+            border-left: 4px solid #2563eb;
+            border-top: 1px solid #e2e8f0;
+            border-right: 1px solid #e2e8f0;
+            border-bottom: 1px solid #e2e8f0;
+            border-radius: 6px;
+            padding: 0.5rem 0.85rem;
+            margin-top: 1.35rem;
+            margin-bottom: 0.9rem;
+        }
+        .dealer-subcat-title {
+            font-size: 0.98rem;
+            font-weight: 800;
+            color: #0e254f;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            letter-spacing: 0.3px;
+        }
+        .dealer-subcat-count {
+            font-size: 0.72rem;
+            font-weight: 700;
+            background: #e0e7ff;
+            color: #3730a3;
+            padding: 0.18rem 0.55rem;
+            border-radius: 12px;
+            border: 1px solid #c7d2fe;
+        }
+        .dealer-subsubcat-section-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: linear-gradient(135deg, #f0f7ff 0%, #f8fafc 100%);
+            border-left: 3px solid #3b82f6;
+            border-radius: 6px;
+            padding: 0.38rem 0.75rem;
+            margin-top: 0.95rem;
+            margin-bottom: 0.65rem;
+            border-top: 1px dashed #cbd5e1;
+            border-right: 1px dashed #cbd5e1;
+            border-bottom: 1px dashed #cbd5e1;
+        }
+        .dealer-subsubcat-title {
+            font-size: 0.86rem;
+            font-weight: 700;
+            color: #1e3a8a;
+            display: flex;
+            align-items: center;
+            gap: 0.35rem;
+        }
+        .dealer-subsubcat-count {
+            font-size: 0.72rem;
+            font-weight: 700;
+            color: #1d4ed8;
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            padding: 2px 7px;
+            border-radius: 10px;
+        }
+
         /* PRODUCT GRID */
         .products-container {
             max-width: 1200px;
+            width: 100%;
             margin: 1.25rem auto;
             padding: 0 1.25rem;
+            box-sizing: border-box;
         }
         .products-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-            gap: 1.25rem;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 1.15rem;
         }
 
         /* PRODUCT CARD */
@@ -192,6 +328,7 @@
             flex-direction: column;
             transition: transform 0.2s ease, box-shadow 0.2s ease;
             position: relative;
+            min-width: 0;
         }
         .product-card:hover {
             transform: translateY(-3px);
@@ -489,13 +626,6 @@
             padding: 1.4rem 1.5rem;
             background: #ffffff;
         }
-        @media (max-width: 768px) {
-            .luxury-specs-body {
-                grid-template-columns: 1fr !important;
-                padding: 1rem !important;
-                gap: 1rem !important;
-            }
-        }
         .specs-toggle-btn {
             background: #ffffff;
             color: #0e254f;
@@ -540,28 +670,43 @@
             padding: 0.85rem 0;
             border-bottom: 1px solid #e2e8f0;
         }
-        @media (max-width: 640px) {
-            .order-item-row {
-                grid-template-columns: 75px 1fr;
-                gap: 0.75rem;
-            }
-            .order-item-pricing-col {
-                grid-column: 1 / -1;
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-                background: #f8fafc;
-                padding: 0.5rem 0.75rem;
-                border-radius: 6px;
-            }
+
+        /* FLOATING BACK-TO-TOP BUTTON (ABOVE STICKY BAR) */
+        #catalog-back-to-top-btn {
+            position: fixed;
+            right: 22px;
+            bottom: 88px;
+            z-index: 990;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            height: 44px;
+            padding: 0 15px;
+            border-radius: 9999px;
+            border: 1.5px solid #0e254f;
+            background: rgba(255, 255, 255, 0.96);
+            color: #0e254f;
+            font-family: 'Outfit', sans-serif;
+            font-size: 0.82rem;
+            font-weight: 800;
+            box-shadow: 0 6px 20px rgba(15, 23, 42, 0.22);
+            backdrop-filter: blur(8px);
+            cursor: pointer;
+            transition: transform 0.2s ease, background 0.2s ease, color 0.2s ease;
+        }
+        #catalog-back-to-top-btn:hover {
+            background: #0e254f;
+            color: #ffffff;
+            transform: translateY(-2px);
         }
 
         /* PRINT STYLES: DEDICATED LUXURY A4 ORDER & CATALOG PDF */
         @media print {
-            body { background: #ffffff !important; padding: 0 !important; margin: 0 !important; color: #000000 !important; }
+            html, body { min-width: auto !important; background: #ffffff !important; padding: 0 !important; margin: 0 !important; color: #000000 !important; }
             
             /* Hide web UI during printing */
-            .top-navbar, .dealer-info-banner, .filter-section, .products-container, .sticky-order-bar, .modal-overlay {
+            .top-navbar, .dealer-info-banner, .filter-section, .products-container, .sticky-order-bar, .modal-overlay, #catalog-back-to-top-btn {
                 display: none !important;
             }
 
@@ -631,12 +776,40 @@
         <div class="cat-pills-wrap" id="cat-pills-container">
             <button class="cat-pill active" onclick="filterCatalogCategory('all', this)">All Collections</button>
         </div>
+
+        <!-- SUB-CATEGORY, SEARCH & SORT BAR (Matches Dealer Portal) -->
+        <div class="catalog-filter-bar">
+            <div id="catalog-subcat-pills" style="display:flex; flex-wrap:wrap; gap:0.4rem; align-items:center;"></div>
+            <div style="display:flex; align-items:center; gap:0.65rem; margin-left:auto; flex-wrap:wrap;">
+                <div class="catalog-search-wrap">
+                    <i class="fa-solid fa-magnifying-glass"></i>
+                    <input type="text" id="catalog-search-input" placeholder="Search model, size, sink, basin..." oninput="onCatalogSearchInput()">
+                </div>
+                <div style="display:flex; align-items:center; gap:0.45rem;">
+                    <span style="font-size:0.78rem; font-weight:700; color:#64748b;"><i class="fa-solid fa-arrow-down-short-wide"></i> Sort:</span>
+                    <select id="catalog-sort-select" onchange="onCatalogSortChange()" style="padding:0.38rem 0.65rem; border-radius:6px; border:1px solid #cbd5e1; font-size:0.8rem; font-weight:600; color:#0e254f; background:#fff; cursor:pointer;">
+                        <option value="featured">⭐ Featured Order</option>
+                        <option value="name_asc">🏷️ Name (A to Z)</option>
+                        <option value="price_asc">💰 Price (Low to High)</option>
+                        <option value="price_desc">💰 Price (High to Low)</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <!-- BOWL TYPE / SUB-SUB-CATEGORY SMART FILTER BAR -->
+        <div id="catalog-subsubcat-filter-bar" style="display:none; align-items:center; gap:0.6rem; flex-wrap:wrap; margin-top:0.6rem; background:linear-gradient(135deg, #eff6ff 0%, #f0fdf4 100%); padding:0.45rem 0.85rem; border-radius:8px; border:1px solid #bfdbfe;">
+            <span style="font-size:0.8rem; font-weight:700; color:#1e40af; display:flex; align-items:center; gap:0.35rem; white-space:nowrap;">
+                Bowl / Type:
+            </span>
+            <div id="catalog-subsubcat-pills" style="display:flex; flex-wrap:wrap; gap:0.4rem; align-items:center;"></div>
+        </div>
     </section>
 
-    <!-- PRODUCTS GRID -->
+    <!-- PRODUCTS CONTAINER (GROUPED BY CATEGORY > SUB-CATEGORY > SUB-SUB-CATEGORY) -->
     <main class="products-container">
-        <div class="products-grid" id="catalog-products-grid">
-            <div style="grid-column: 1/-1; text-align:center; padding: 3rem 1rem; color:#64748b;">
+        <div id="catalog-products-grid">
+            <div style="text-align:center; padding: 3rem 1rem; color:#64748b;">
                 <i class="fa-solid fa-circle-notch fa-spin" style="font-size:2rem; color:var(--brand-navy);"></i>
                 <p style="margin-top:0.75rem; font-weight:600;">Loading product collections...</p>
             </div>
@@ -666,6 +839,11 @@
             </div>
         </div>
     </div>
+
+    <button type="button" id="catalog-back-to-top-btn" onclick="scrollCatalogToTop()" title="Back to Top">
+        <i class="fa-solid fa-arrow-up"></i>
+        <span>Top</span>
+    </button>
 
     <!-- ======================================================================= -->
     <!-- LUXURY PRODUCT SPECIFICATIONS & CAD BLUEPRINT MODAL                     -->
@@ -836,16 +1014,30 @@
         const discountPercent = parseInt(urlParams.get('disc') || '0', 10);
         const allowedGradesStr = urlParams.get('grades') || '';
         const allowedCatsStr = urlParams.get('cats') || '';
-        const hidePrice = urlParams.get('hideprice') === '1';
+        const hidePrice = urlParams.get('hidePrice') === '1' || urlParams.get('hideprice') === '1';
+        const catalogMode = urlParams.get('mode') || '';
 
-        // Parse Custom Rates if passed
+        // Parse Custom Rates if passed (supports JSON `rates` from dealer.js and legacy `customrates`)
         const customRates = {};
+        const ratesJsonStr = urlParams.get('rates') || '';
+        if (ratesJsonStr) {
+            try {
+                const parsedRates = JSON.parse(ratesJsonStr);
+                if (parsedRates && typeof parsedRates === 'object') {
+                    Object.keys(parsedRates).forEach(k => {
+                        const v = parseFloat(parsedRates[k]);
+                        if (!isNaN(v)) customRates[k] = v;
+                    });
+                }
+            } catch (e) {}
+        }
         const customRatesStr = urlParams.get('customrates') || '';
         if (customRatesStr) {
             customRatesStr.split('|').forEach(pair => {
                 const parts = pair.split(':');
                 if (parts.length === 2) {
-                    customRates[parts[0]] = parseFloat(parts[1]);
+                    const v = parseFloat(parts[1]);
+                    if (!isNaN(v)) customRates[parts[0]] = v;
                 }
             });
         }
@@ -856,7 +1048,14 @@
         // Global State
         const customerOrder = {};
         let allProducts = [];
+        let catalogCategoryOrder = [];
+        let catalogCategoryTree = {};
+        let catalogSubSubCategoryTree = {};
         let currentFilterCat = 'all';
+        let currentFilterSubCat = 'all';
+        let currentFilterSubSubCat = 'all';
+        let catalogSearchQuery = '';
+        let catalogSortOption = 'featured';
         let currentSpecsProdId = null;
         let currentSpecsViewMode = 'ceramic';
 
@@ -882,7 +1081,35 @@
         const db = firebase.database();
 
         // Process and filter products
-        function processRawProducts(rawList) {
+        function getOrderedCatalogCategories() {
+            const baseOrder = (catalogCategoryOrder && catalogCategoryOrder.length > 0)
+                ? catalogCategoryOrder
+                : ((window.state && Array.isArray(window.state.categories) && window.state.categories.length > 0)
+                    ? window.state.categories
+                    : Object.keys(window.DEFAULT_CATEGORY_TREE || {}));
+            const seen = new Set();
+            const result = [];
+            baseOrder.forEach(c => {
+                const name = String(c || '').trim();
+                if (name && !seen.has(name) && allProducts.some(p => p && p.category && p.category.trim() === name)) {
+                    seen.add(name);
+                    result.push(name);
+                }
+            });
+            allProducts.forEach(p => {
+                const name = p && p.category ? p.category.trim() : '';
+                if (name && !seen.has(name)) {
+                    seen.add(name);
+                    result.push(name);
+                }
+            });
+            return result;
+        }
+
+        function processRawProducts(rawList, catOrderList) {
+            if (Array.isArray(catOrderList) && catOrderList.length > 0) {
+                catalogCategoryOrder = catOrderList;
+            }
             allProducts = (rawList || []).filter(p => {
                 if (!p) return false;
 
@@ -904,12 +1131,21 @@
             });
 
             renderCategoryPills();
+            renderCatalogSubCategoryPills();
+            renderCatalogSubSubCategoryPills();
             renderCatalogProducts();
         }
 
-        // Load Products with instant cache & Firebase sync
+        function syncCatalogTreesToState() {
+            if (!window.state || typeof window.state !== 'object') window.state = {};
+            if (catalogCategoryOrder.length > 0) window.state.categories = catalogCategoryOrder;
+            if (Object.keys(catalogCategoryTree).length > 0) window.state.categoryTree = catalogCategoryTree;
+            if (Object.keys(catalogSubSubCategoryTree).length > 0) window.state.subSubCategoryTree = catalogSubSubCategoryTree;
+        }
+
+        // Load Products with instant IndexedDB cache & live Firebase sync
         function loadCatalogData() {
-            // 1. Instant local render from core.js state or DEFAULT_PRODUCTS
+            // 1. Instant local render from IndexedDB / core.js state / DEFAULT_PRODUCTS
             const initialList = (window.state && Array.isArray(window.state.products) && window.state.products.length > 0)
                 ? window.state.products
                 : ((typeof DEFAULT_PRODUCTS !== 'undefined' && Array.isArray(DEFAULT_PRODUCTS)) ? DEFAULT_PRODUCTS : []);
@@ -918,16 +1154,52 @@
                 processRawProducts(initialList);
             }
 
-            // 2. Realtime fetch from Firebase bms_state/products
+            if (typeof loadStateFromIDB === 'function') {
+                loadStateFromIDB().then(idbState => {
+                    if (idbState && Array.isArray(idbState.products) && idbState.products.length > 0) {
+                        window.state = idbState;
+                        if (Array.isArray(idbState.categories)) catalogCategoryOrder = idbState.categories;
+                        if (idbState.categoryTree) catalogCategoryTree = idbState.categoryTree;
+                        if (idbState.subSubCategoryTree) catalogSubSubCategoryTree = idbState.subSubCategoryTree;
+                        syncCatalogTreesToState();
+                        processRawProducts(idbState.products, idbState.categories);
+                    }
+                }).catch(() => {});
+            }
+
+            // 2. Realtime fetch from Firebase bms_state trees & products
             try {
                 const targetDb = window.firebaseDB || db;
-                targetDb.ref('bms_state/products').once('value').then(snapshot => {
-                    const val = snapshot.val();
+                Promise.all([
+                    targetDb.ref('bms_state/categories').once('value').catch(() => null),
+                    targetDb.ref('bms_state/categoryTree').once('value').catch(() => null),
+                    targetDb.ref('bms_state/subSubCategoryTree').once('value').catch(() => null),
+                    targetDb.ref('bms_state/products').once('value').catch(() => null)
+                ]).then(([catSnap, treeSnap, sscSnap, prodSnap]) => {
+                    const catsVal = catSnap ? catSnap.val() : null;
+                    if (Array.isArray(catsVal) && catsVal.length > 0) catalogCategoryOrder = catsVal.filter(Boolean);
+                    const treeVal = treeSnap ? treeSnap.val() : null;
+                    if (treeVal && typeof treeVal === 'object') catalogCategoryTree = treeVal;
+                    const sscVal = sscSnap ? sscSnap.val() : null;
+                    if (sscVal && typeof sscVal === 'object') catalogSubSubCategoryTree = sscVal;
+                    syncCatalogTreesToState();
+
+                    const val = prodSnap ? prodSnap.val() : null;
                     if (val) {
                         const list = Array.isArray(val) ? val.filter(Boolean) : Object.values(val);
                         if (list.length > 0) {
-                            processRawProducts(list);
+                            processRawProducts(list, catalogCategoryOrder);
+                            if (catalogMode === 'print') {
+                                setTimeout(() => printCatalogPdf(), 350);
+                            }
+                            return;
                         }
+                    }
+                    if (allProducts.length > 0) {
+                        renderCategoryPills();
+                        renderCatalogSubCategoryPills();
+                        renderCatalogSubSubCategoryPills();
+                        renderCatalogProducts();
                     }
                 }).catch(err => {
                     console.warn("Firebase sync note:", err);
@@ -944,24 +1216,141 @@
 
         // Render Category Filter Pills
         function renderCategoryPills() {
-            const categories = new Set();
-            allProducts.forEach(p => {
-                if (p.category) categories.add(p.category.trim());
+            const orderedCats = getOrderedCatalogCategories();
+            const container = document.getElementById('cat-pills-container');
+            let html = `<button class="cat-pill ${currentFilterCat === 'all' ? 'active' : ''}" onclick="filterCatalogCategory('all', this)">All Collections (${allProducts.length})</button>`;
+            orderedCats.forEach(cat => {
+                const count = allProducts.filter(p => (typeof isProductInCategory === 'function' ? isProductInCategory(p, cat) : (p.category && p.category.trim() === cat))).length;
+                const safeCat = cat.replace(/'/g, "\\'");
+                const isAct = currentFilterCat === cat ? 'active' : '';
+                html += `<button class="cat-pill ${isAct}" onclick="filterCatalogCategory('${safeCat}', this)">${cat} (${count})</button>`;
+            });
+            container.innerHTML = html;
+        }
+
+        function renderCatalogSubCategoryPills() {
+            const container = document.getElementById('catalog-subcat-pills');
+            if (!container) return;
+            if (currentFilterCat === 'all') {
+                container.innerHTML = `<span style="font-size:0.78rem; color:#64748b; font-weight:600;">Showing All Collections</span>`;
+                currentFilterSubCat = 'all';
+                return;
+            }
+            const prodsInCat = allProducts.filter(p => typeof isProductInCategory === 'function' ? isProductInCategory(p, currentFilterCat) : (p.category && p.category.trim() === currentFilterCat));
+            const tree = (Object.keys(catalogCategoryTree).length > 0) ? catalogCategoryTree : (typeof DEFAULT_CATEGORY_TREE !== 'undefined' ? DEFAULT_CATEGORY_TREE : {});
+            const normCat = (typeof normalizeCategoryName === 'function') ? normalizeCategoryName(currentFilterCat) : currentFilterCat;
+            const configuredSubs = tree[currentFilterCat] || tree[normCat] || [];
+            const subSet = new Set();
+            const orderedSubs = [];
+            configuredSubs.forEach(sc => {
+                if (sc && prodsInCat.some(p => (p.subcategory || p.subCategory || '').trim().toLowerCase() === sc.trim().toLowerCase())) {
+                    if (!subSet.has(sc.trim().toLowerCase())) {
+                        subSet.add(sc.trim().toLowerCase());
+                        orderedSubs.push(sc);
+                    }
+                }
+            });
+            prodsInCat.forEach(p => {
+                const sc = (p.subcategory || p.subCategory || '').trim();
+                if (sc && !subSet.has(sc.toLowerCase())) {
+                    subSet.add(sc.toLowerCase());
+                    orderedSubs.push(sc);
+                }
             });
 
-            const container = document.getElementById('cat-pills-container');
-            let html = `<button class="cat-pill active" onclick="filterCatalogCategory('all', this)">All Collections (${allProducts.length})</button>`;
-            categories.forEach(cat => {
-                const count = allProducts.filter(p => p.category && p.category.trim() === cat).length;
-                html += `<button class="cat-pill" onclick="filterCatalogCategory('${cat}', this)">${cat} (${count})</button>`;
+            let html = `<button class="cat-pill ${currentFilterSubCat === 'all' ? 'active' : ''}" style="font-size:0.75rem; padding:0.28rem 0.7rem;" onclick="filterCatalogSubCategory('all')">All ${currentFilterCat} (${prodsInCat.length})</button>`;
+            orderedSubs.forEach(sc => {
+                const cnt = prodsInCat.filter(p => (p.subcategory || p.subCategory || '').trim().toLowerCase() === sc.trim().toLowerCase()).length;
+                const safeSc = sc.replace(/'/g, "\\'");
+                html += `<button class="cat-pill ${currentFilterSubCat === sc ? 'active' : ''}" style="font-size:0.75rem; padding:0.28rem 0.7rem;" onclick="filterCatalogSubCategory('${safeSc}')">${sc} (${cnt})</button>`;
+            });
+            container.innerHTML = html;
+        }
+
+        function renderCatalogSubSubCategoryPills() {
+            const bar = document.getElementById('catalog-subsubcat-filter-bar');
+            const container = document.getElementById('catalog-subsubcat-pills');
+            if (!bar || !container) return;
+
+            const prodsInView = allProducts.filter(p => {
+                const matchCat = (currentFilterCat === 'all') || (typeof isProductInCategory === 'function' ? isProductInCategory(p, currentFilterCat) : (p.category && p.category.trim() === currentFilterCat));
+                const matchSub = (currentFilterSubCat === 'all') || ((p.subcategory || p.subCategory || '').trim().toLowerCase() === currentFilterSubCat.trim().toLowerCase());
+                return matchCat && matchSub;
+            });
+
+            const availableTypes = [];
+            if (currentFilterCat !== 'all' && typeof getSubSubCategories === 'function') {
+                if (currentFilterSubCat !== 'all') {
+                    (getSubSubCategories(currentFilterCat, currentFilterSubCat) || []).forEach(t => {
+                        if (t && !availableTypes.includes(t)) availableTypes.push(t);
+                    });
+                } else {
+                    const sscTree = (Object.keys(catalogSubSubCategoryTree).length > 0) ? catalogSubSubCategoryTree : (typeof getSubSubCategoryTree === 'function' ? getSubSubCategoryTree() : {});
+                    const normCat = (typeof normalizeCategoryName === 'function') ? normalizeCategoryName(currentFilterCat) : currentFilterCat;
+                    const catMap = sscTree[currentFilterCat] || sscTree[normCat] || {};
+                    Object.values(catMap).forEach(arr => {
+                        if (Array.isArray(arr)) arr.forEach(t => { if (t && !availableTypes.includes(t)) availableTypes.push(t); });
+                    });
+                }
+            }
+            prodsInView.forEach(p => {
+                const t = (typeof getProductSubSubCategory === 'function') ? getProductSubSubCategory(p) : (p.subSubCategory || p.bowlType);
+                if (t && !availableTypes.some(x => x.toLowerCase() === t.toLowerCase())) availableTypes.push(t);
+            });
+
+            if (availableTypes.length === 0 || currentFilterCat === 'all') {
+                bar.style.display = 'none';
+                currentFilterSubSubCat = 'all';
+                return;
+            }
+            bar.style.display = 'flex';
+            let html = `<button class="cat-pill ${currentFilterSubSubCat === 'all' ? 'active' : ''}" style="font-size:0.74rem; padding:0.25rem 0.65rem;" onclick="filterCatalogSubSubCategory('all')">All Types (${prodsInView.length})</button>`;
+            availableTypes.forEach(t => {
+                const cnt = prodsInView.filter(p => {
+                    const pt = (typeof getProductSubSubCategory === 'function') ? getProductSubSubCategory(p) : (p.subSubCategory || p.bowlType);
+                    return pt && pt.toLowerCase() === t.toLowerCase();
+                }).length;
+                if (cnt > 0) {
+                    const safeT = t.replace(/'/g, "\\'");
+                    html += `<button class="cat-pill ${currentFilterSubSubCat === t ? 'active' : ''}" style="font-size:0.74rem; padding:0.25rem 0.65rem;" onclick="filterCatalogSubSubCategory('${safeT}')">${t} (${cnt})</button>`;
+                }
             });
             container.innerHTML = html;
         }
 
         function filterCatalogCategory(cat, btn) {
             currentFilterCat = cat;
-            document.querySelectorAll('.cat-pill').forEach(el => el.classList.remove('active'));
-            if (btn) btn.classList.add('active');
+            currentFilterSubCat = 'all';
+            currentFilterSubSubCat = 'all';
+            renderCategoryPills();
+            renderCatalogSubCategoryPills();
+            renderCatalogSubSubCategoryPills();
+            renderCatalogProducts();
+        }
+
+        function filterCatalogSubCategory(subCat) {
+            currentFilterSubCat = subCat;
+            currentFilterSubSubCat = 'all';
+            renderCatalogSubCategoryPills();
+            renderCatalogSubSubCategoryPills();
+            renderCatalogProducts();
+        }
+
+        function filterCatalogSubSubCategory(type) {
+            currentFilterSubSubCat = type;
+            renderCatalogSubSubCategoryPills();
+            renderCatalogProducts();
+        }
+
+        function onCatalogSearchInput() {
+            const el = document.getElementById('catalog-search-input');
+            catalogSearchQuery = el ? el.value.trim().toLowerCase() : '';
+            renderCatalogProducts();
+        }
+
+        function onCatalogSortChange() {
+            const el = document.getElementById('catalog-sort-select');
+            catalogSortOption = el ? el.value : 'featured';
             renderCatalogProducts();
         }
 
@@ -999,92 +1388,215 @@
             };
         }
 
-        // Render Products Grid
-        function renderCatalogProducts() {
-            const container = document.getElementById('catalog-products-grid');
-            const filtered = currentFilterCat === 'all'
-                ? allProducts
-                : allProducts.filter(p => p.category && p.category.trim() === currentFilterCat);
+        function buildCatalogCardHtml(p) {
+            const priceInfo = calculateProductPrice(p);
+            const currentQty = customerOrder[p.id] ? customerOrder[p.id].qty : 0;
+            const grade = (p.grade || 'Premium').toUpperCase();
+            const isRok = grade === 'ROK' || grade.includes('RUSTIC');
 
-            if (filtered.length === 0) {
-                container.innerHTML = '<div style="grid-column:1/-1; text-align:center; padding:3rem; color:#64748b;">No products in this collection.</div>';
-                return;
+            let priceHtml = '';
+            if (hidePrice) {
+                priceHtml = `<span class="price-final" style="font-size:1.05rem; color:#64748b;">Price on Request</span>`;
+            } else if (priceInfo.hasDiscount) {
+                priceHtml = `
+                    <div>
+                        <span class="price-final">₹${priceInfo.finalPrice.toLocaleString('en-IN')}</span>
+                        <span class="price-mrp-cut">₹${priceInfo.mrp.toLocaleString('en-IN')}</span>
+                    </div>
+                    <span class="discount-badge">${discountPercent ? discountPercent + '% OFF' : 'Special Rate'}</span>
+                `;
+            } else {
+                priceHtml = `<span class="price-final">MRP ₹${priceInfo.mrp.toLocaleString('en-IN')}</span>`;
             }
 
-            container.innerHTML = filtered.map(p => {
-                const priceInfo = calculateProductPrice(p);
-                const currentQty = customerOrder[p.id] ? customerOrder[p.id].qty : 0;
-                const grade = (p.grade || 'Premium').toUpperCase();
-                const isRok = grade === 'ROK' || grade.includes('RUSTIC');
+            const imgSrc = (p.imagesBase64 && p.imagesBase64[0]) ? p.imagesBase64[0] : (p.imageUrl || p.imageBase64 || '');
+            const imgTag = imgSrc
+                ? `<img src="${imgSrc}" alt="${p.model || 'Product'}" loading="lazy">`
+                : `<div style="display:flex; flex-direction:column; align-items:center; justify-content:center; color:#94a3b8; height:100%;">
+                     <i class="fa-solid fa-cube" style="font-size:2rem; margin-bottom:4px;"></i>
+                     <span style="font-size:0.75rem; font-weight:600;">No Photo</span>
+                   </div>`;
 
-                // Price display HTML
-                let priceHtml = '';
-                if (hidePrice) {
-                    priceHtml = `<span class="price-final" style="font-size:1.05rem; color:#64748b;">Price on Request</span>`;
-                } else if (priceInfo.hasDiscount) {
-                    priceHtml = `
-                        <div>
-                            <span class="price-final">₹${priceInfo.finalPrice.toLocaleString('en-IN')}</span>
-                            <span class="price-mrp-cut">₹${priceInfo.mrp.toLocaleString('en-IN')}</span>
-                        </div>
-                        <span class="discount-badge">${discountPercent ? discountPercent + '% OFF' : 'Special Rate'}</span>
-                    `;
-                } else {
-                    priceHtml = `<span class="price-final">MRP ₹${priceInfo.mrp.toLocaleString('en-IN')}</span>`;
-                }
+            const specs = typeof getProductSpecs === 'function' ? getProductSpecs(p) : (p.specs || {});
+            const dimText = specs.dimensionsMm || p.size || '';
+            const colorText = specs.colorFinish || p.colour || 'White';
 
-                // Image resolution
-                const imgSrc = (p.imagesBase64 && p.imagesBase64[0]) ? p.imagesBase64[0] : (p.imageUrl || p.imageBase64 || '');
-                const imgTag = imgSrc
-                    ? `<img src="${imgSrc}" alt="${p.model || 'Product'}" loading="lazy">`
-                    : `<div style="display:flex; flex-direction:column; align-items:center; justify-content:center; color:#94a3b8; height:100%;">
-                         <i class="fa-solid fa-cube" style="font-size:2rem; margin-bottom:4px;"></i>
-                         <span style="font-size:0.75rem; font-weight:600;">No Photo</span>
-                       </div>`;
+            return `
+                <div class="product-card" id="card-${p.id}">
+                    <div class="card-img-wrap" onclick="openProductSpecsModal('${p.id}')" title="Click to view full technical specifications &amp; CAD">
+                        ${imgTag}
+                        <span class="grade-badge ${isRok ? 'rok' : ''}">${grade}</span>
+                    </div>
 
-                // Brief specs summary
-                const specs = typeof getProductSpecs === 'function' ? getProductSpecs(p) : (p.specs || {});
-                const dimText = specs.dimensionsMm || p.size || '';
-                const colorText = specs.colorFinish || p.colour || 'White';
+                    <div class="card-info">
+                        <div class="card-category">${p.category || 'Luxury Bathware'}${p.subcategory ? ' • ' + p.subcategory : ''}</div>
+                        <div class="card-title" onclick="openProductSpecsModal('${p.id}')" title="Click to view details">${p.model || 'Rabbit Fixture'}</div>
 
-                return `
-                    <div class="product-card" id="card-${p.id}">
-                        <div class="card-img-wrap" onclick="openProductSpecsModal('${p.id}')" title="Click to view full technical specifications & CAD">
-                            ${imgTag}
-                            <span class="grade-badge ${isRok ? 'rok' : ''}">${grade}</span>
+                        <div class="card-specs-brief">
+                            ${dimText ? `<span><i class="fa-solid fa-ruler-combined" style="color:#2563eb; font-size:0.7rem;"></i> ${dimText}</span>` : ''}
+                            <span><i class="fa-solid fa-palette" style="color:#7c3aed; font-size:0.7rem;"></i> ${colorText}</span>
                         </div>
 
-                        <div class="card-info">
-                            <div class="card-category">${p.category || 'Luxury Bathware'}${p.subcategory ? ' • ' + p.subcategory : ''}</div>
-                            <div class="card-title" onclick="openProductSpecsModal('${p.id}')" title="Click to view details">${p.model || 'Rabbit Fixture'}</div>
+                        <div style="margin-bottom: 10px;">
+                            <button type="button" class="btn-card-details" onclick="openProductSpecsModal('${p.id}')">
+                                <i class="fa-solid fa-sliders"></i> View Details &amp; Specs
+                            </button>
+                        </div>
 
-                            <div class="card-specs-brief">
-                                ${dimText ? `<span><i class="fa-solid fa-ruler-combined" style="color:#2563eb; font-size:0.7rem;"></i> ${dimText}</span>` : ''}
-                                <span><i class="fa-solid fa-palette" style="color:#7c3aed; font-size:0.7rem;"></i> ${colorText}</span>
-                            </div>
+                        <div class="card-price-row">
+                            ${priceHtml}
+                        </div>
 
-                            <div style="margin-bottom: 10px;">
-                                <button type="button" class="btn-card-details" onclick="openProductSpecsModal('${p.id}')">
-                                    <i class="fa-solid fa-sliders"></i> View Details & Specs
-                                </button>
-                            </div>
-
-                            <div class="card-price-row">
-                                ${priceHtml}
-                            </div>
-
-                            <div class="order-qty-row">
-                                <span style="font-size:0.8rem; font-weight:700; color:#0e254f;">Order Qty:</span>
-                                <div class="qty-controls">
-                                    <button class="qty-btn" onclick="updateCustomerQty('${p.id}', -1)">-</button>
-                                    <input type="number" class="qty-input" id="qty-input-${p.id}" value="${currentQty}" min="0" readonly>
-                                    <button class="qty-btn" onclick="updateCustomerQty('${p.id}', 1)">+</button>
-                                </div>
+                        <div class="order-qty-row">
+                            <span style="font-size:0.8rem; font-weight:700; color:#0e254f;">Order Qty:</span>
+                            <div class="qty-controls">
+                                <button class="qty-btn" onclick="updateCustomerQty('${p.id}', -1)">-</button>
+                                <input type="number" class="qty-input" id="qty-input-${p.id}" value="${currentQty}" min="0" readonly>
+                                <button class="qty-btn" onclick="updateCustomerQty('${p.id}', 1)">+</button>
                             </div>
                         </div>
                     </div>
+                </div>
+            `;
+        }
+
+        function sortCatalogProductsList(prods, catName) {
+            if (catalogSortOption === 'featured') {
+                if (typeof sortProductsBySubcategoryAndOrder === 'function') {
+                    return sortProductsBySubcategoryAndOrder(prods, catName);
+                }
+                return [...prods].sort((a, b) => (parseInt(a.displayOrder, 10) || 100) - (parseInt(b.displayOrder, 10) || 100));
+            }
+            const copy = [...prods];
+            if (catalogSortOption === 'name_asc') {
+                copy.sort((a, b) => (a.model || '').localeCompare(b.model || ''));
+            } else if (catalogSortOption === 'price_asc') {
+                copy.sort((a, b) => calculateProductPrice(a).finalPrice - calculateProductPrice(b).finalPrice);
+            } else if (catalogSortOption === 'price_desc') {
+                copy.sort((a, b) => calculateProductPrice(b).finalPrice - calculateProductPrice(a).finalPrice);
+            }
+            return copy;
+        }
+
+        function renderSubSubGroupedGridHtml(cat, subCatName, list) {
+            const subSubList = (typeof getSubSubCategories === 'function') ? getSubSubCategories(cat, subCatName) : [];
+            if (subSubList.length > 0 && currentFilterSubSubCat === 'all' && catalogSortOption === 'featured') {
+                const sscGroups = {};
+                list.forEach(p => {
+                    const ssc = (typeof getProductSubSubCategory === 'function') ? getProductSubSubCategory(p) : (p.subSubCategory || p.bowlType || 'Other Models');
+                    const key = ssc || 'Other Models';
+                    if (!sscGroups[key]) sscGroups[key] = [];
+                    sscGroups[key].push(p);
+                });
+
+                const orderedSsc = [];
+                subSubList.forEach(t => {
+                    const mKey = Object.keys(sscGroups).find(k => k.trim().toLowerCase() === t.trim().toLowerCase());
+                    if (mKey && sscGroups[mKey] && sscGroups[mKey].length > 0) {
+                        orderedSsc.push({ name: t, prods: sscGroups[mKey] });
+                        delete sscGroups[mKey];
+                    }
+                });
+                Object.keys(sscGroups).forEach(k => {
+                    if (sscGroups[k] && sscGroups[k].length > 0) orderedSsc.push({ name: k, prods: sscGroups[k] });
+                });
+
+                if (orderedSsc.length > 0) {
+                    return orderedSsc.map(sg => `
+                        <div class="dealer-subsubcat-section-header">
+                            <div class="dealer-subsubcat-title"><i class="fa-solid fa-circle-dot" style="color:#2563eb; font-size:0.72rem;"></i> ${sg.name}</div>
+                            <span class="dealer-subsubcat-count">${sg.prods.length} Items</span>
+                        </div>
+                        <div class="products-grid">${sg.prods.map(buildCatalogCardHtml).join('')}</div>
+                    `).join('');
+                }
+            }
+            return `<div class="products-grid">${list.map(buildCatalogCardHtml).join('')}</div>`;
+        }
+
+        // Render Products Grouped Like Dealer Portal (Category > Sub-Category > Bowl Type > 4-Col Grid)
+        function renderCatalogProducts() {
+            const container = document.getElementById('catalog-products-grid');
+            const orderedCats = getOrderedCatalogCategories();
+            const catsToRender = (currentFilterCat === 'all') ? orderedCats : orderedCats.filter(c => c === currentFilterCat);
+
+            const tree = (Object.keys(catalogCategoryTree).length > 0) ? catalogCategoryTree : (typeof DEFAULT_CATEGORY_TREE !== 'undefined' ? DEFAULT_CATEGORY_TREE : {});
+            let html = '';
+
+            catsToRender.forEach(cat => {
+                let prods = allProducts.filter(p => typeof isProductInCategory === 'function' ? isProductInCategory(p, cat) : (p.category && p.category.trim() === cat));
+
+                if (currentFilterSubCat !== 'all') {
+                    prods = prods.filter(p => (p.subcategory || p.subCategory || '').trim().toLowerCase() === currentFilterSubCat.trim().toLowerCase());
+                }
+                if (currentFilterSubSubCat !== 'all') {
+                    prods = prods.filter(p => {
+                        const pt = (typeof getProductSubSubCategory === 'function') ? getProductSubSubCategory(p) : (p.subSubCategory || p.bowlType);
+                        return pt && pt.toLowerCase() === currentFilterSubSubCat.toLowerCase();
+                    });
+                }
+                if (catalogSearchQuery) {
+                    prods = prods.filter(p => {
+                        const hay = `${p.model || ''} ${p.category || ''} ${p.subcategory || p.subCategory || ''} ${p.colour || ''} ${p.size || ''} ${p.material || ''}`.toLowerCase();
+                        return hay.includes(catalogSearchQuery);
+                    });
+                }
+
+                if (prods.length === 0) return;
+                prods = sortCatalogProductsList(prods, cat);
+
+                html += `
+                    <div class="dealer-cat-section-header">
+                        <span class="dealer-cat-title"><i class="fa-solid fa-layer-group" style="color:#3b82f6;"></i> ${cat}${currentFilterSubCat !== 'all' ? ` — ${currentFilterSubCat}` : ''}</span>
+                        <span class="dealer-cat-count">${prods.length} Items</span>
+                    </div>
                 `;
-            }).join('');
+
+                if (currentFilterSubCat === 'all' && catalogSortOption === 'featured') {
+                    const normCat = (typeof normalizeCategoryName === 'function') ? normalizeCategoryName(cat) : cat;
+                    const subCats = tree[cat] || tree[normCat] || (typeof DEFAULT_CATEGORY_TREE !== 'undefined' && (DEFAULT_CATEGORY_TREE[normCat] || DEFAULT_CATEGORY_TREE[cat])) || [];
+
+                    const groups = {};
+                    prods.forEach(p => {
+                        const sc = (p.subcategory || p.subCategory || 'Other Products').trim() || 'Other Products';
+                        if (!groups[sc]) groups[sc] = [];
+                        groups[sc].push(p);
+                    });
+
+                    const orderedSubCats = [];
+                    subCats.forEach(sc => {
+                        const mKey = Object.keys(groups).find(k => k.trim().toLowerCase() === sc.trim().toLowerCase());
+                        if (mKey && groups[mKey] && groups[mKey].length > 0) {
+                            orderedSubCats.push({ name: sc, prods: groups[mKey] });
+                            delete groups[mKey];
+                        }
+                    });
+                    Object.keys(groups).forEach(k => {
+                        if (groups[k] && groups[k].length > 0) orderedSubCats.push({ name: k, prods: groups[k] });
+                    });
+
+                    if (orderedSubCats.length > 0) {
+                        orderedSubCats.forEach(subGroup => {
+                            html += `
+                                <div class="dealer-subcat-section-header">
+                                    <div class="dealer-subcat-title">
+                                        <i class="fa-solid fa-tag" style="color:#2563eb; font-size:0.85rem;"></i> ${subGroup.name}
+                                    </div>
+                                    <span class="dealer-subcat-count">${subGroup.prods.length} Items</span>
+                                </div>
+                                ${renderSubSubGroupedGridHtml(cat, subGroup.name, subGroup.prods)}
+                            `;
+                        });
+                    } else {
+                        html += `<div class="products-grid">${prods.map(buildCatalogCardHtml).join('')}</div>`;
+                    }
+                } else {
+                    const subName = currentFilterSubCat !== 'all' ? currentFilterSubCat : '';
+                    html += subName ? renderSubSubGroupedGridHtml(cat, subName, prods) : `<div class="products-grid">${prods.map(buildCatalogCardHtml).join('')}</div>`;
+                }
+            });
+
+            container.innerHTML = html || '<div style="text-align:center; padding:3rem; color:#64748b; font-weight:600;">No products found matching your selection.</div>';
         }
 
         // ==========================================================================
@@ -1801,7 +2313,19 @@
             window.open(waUrl, '_blank');
         }
 
+        function updateCatalogBackToTopBtn() {
+            const btn = document.getElementById('catalog-back-to-top-btn');
+            if (!btn) return;
+            const y = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+            btn.style.display = (y > 250) ? 'inline-flex' : 'none';
+        }
+        function scrollCatalogToTop() {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        window.scrollCatalogToTop = scrollCatalogToTop;
+
         // Initialize on load
+        window.addEventListener('scroll', updateCatalogBackToTopBtn, { passive: true });
         window.addEventListener('DOMContentLoaded', loadCatalogData);
     </script>
 </body>
