@@ -2192,6 +2192,7 @@ function renderDealerGradePills() {
         const filledView = document.getElementById('dealer-cart-filled-view');
 
         if (cartItems.length === 0) {
+            updateFloatingDealerCartBtn(0, 0);
             if (emptyView) emptyView.style.display = 'block';
             if (filledView) filledView.style.display = 'none';
             container.innerHTML = '';
@@ -2400,6 +2401,8 @@ function renderDealerGradePills() {
         if (weightEl) weightEl.textContent = totalWeight.toFixed(2);
         
         document.getElementById('dealer-submit-btn').disabled = false;
+        const totalBadgeQty = cartItems.reduce((s, [_, q]) => s + q, 0);
+        updateFloatingDealerCartBtn(totalBadgeQty, grandTotal);
         
     }
 
@@ -3267,6 +3270,38 @@ function openDealerCartModal() {
     openModal('cart-modal');
 }
 window.openDealerCartModal = openDealerCartModal;
+
+function updateFloatingDealerCartBtn(totalQty, grandTotal) {
+    const floatBtn = document.getElementById('dealer-float-cart-btn');
+    if (!floatBtn) return;
+    if (!totalQty || totalQty <= 0) {
+        floatBtn.style.display = 'none';
+        return;
+    }
+    const labelEl = document.getElementById('dealer-float-cart-label');
+    const totalEl = document.getElementById('dealer-float-cart-total');
+    if (labelEl) labelEl.textContent = `View Cart (${totalQty})`;
+    if (totalEl) totalEl.textContent = `₹${Math.round(grandTotal || 0).toLocaleString('en-IN')}`;
+    floatBtn.style.display = 'inline-flex';
+}
+window.updateFloatingDealerCartBtn = updateFloatingDealerCartBtn;
+
+function updateBackToTopVisibility() {
+    const topBtn = document.getElementById('dealer-back-to-top-btn');
+    if (!topBtn) return;
+    const y = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+    topBtn.style.display = (y > 250) ? 'inline-flex' : 'none';
+}
+window.updateBackToTopVisibility = updateBackToTopVisibility;
+
+function scrollDealerToTop() {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+window.scrollDealerToTop = scrollDealerToTop;
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('scroll', updateBackToTopVisibility, { passive: true });
+}
 
 function exploreProductsFromCart() {
     closeModal('cart-modal');

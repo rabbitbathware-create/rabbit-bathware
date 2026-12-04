@@ -1172,6 +1172,94 @@
                 box-shadow: 0 -4px 15px rgba(0,0,0,0.15);
             }
         }
+
+        /* FLOATING QUICK CART & BACK-TO-TOP DOCK */
+        #dealer-floating-dock {
+            position: fixed;
+            right: 18px;
+            bottom: 20px;
+            z-index: 950;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            pointer-events: none;
+        }
+        #dealer-float-cart-btn {
+            pointer-events: auto;
+            display: none;
+            align-items: center;
+            gap: 8px;
+            padding: 0.68rem 1.05rem;
+            border-radius: 9999px;
+            border: 1.5px solid #c59b27;
+            background: linear-gradient(135deg, #0e254f 0%, #1e3a8a 100%);
+            color: #ffffff;
+            font-family: 'Outfit', sans-serif;
+            font-size: 0.86rem;
+            font-weight: 700;
+            box-shadow: 0 8px 24px rgba(14, 37, 79, 0.35);
+            cursor: pointer;
+            transition: transform 0.2s ease, box-shadow 0.2s ease;
+        }
+        #dealer-float-cart-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 12px 28px rgba(14, 37, 79, 0.45);
+        }
+        #dealer-float-cart-btn .float-cart-total {
+            background: rgba(251, 191, 36, 0.2);
+            color: #fde68a;
+            border: 1px solid rgba(251, 191, 36, 0.45);
+            border-radius: 9999px;
+            padding: 2px 8px;
+            font-size: 0.78rem;
+            font-weight: 800;
+        }
+        #dealer-back-to-top-btn {
+            pointer-events: auto;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            height: 46px;
+            padding: 0 14px;
+            border-radius: 9999px;
+            border: 1.5px solid #0e254f;
+            background: rgba(255, 255, 255, 0.96);
+            color: #0e254f;
+            font-family: 'Outfit', sans-serif;
+            font-size: 0.82rem;
+            font-weight: 800;
+            box-shadow: 0 6px 20px rgba(15, 23, 42, 0.18);
+            backdrop-filter: blur(8px);
+            cursor: pointer;
+            transition: transform 0.2s ease, background 0.2s ease, color 0.2s ease;
+        }
+        #dealer-back-to-top-btn:hover {
+            background: #0e254f;
+            color: #ffffff;
+            transform: translateY(-2px);
+        }
+        @media (max-width: 768px) {
+            #dealer-floating-dock {
+                right: 12px;
+                bottom: 14px;
+                gap: 8px;
+            }
+            #dealer-float-cart-btn {
+                padding: 0.58rem 0.88rem;
+                font-size: 0.78rem;
+                gap: 6px;
+            }
+            #dealer-float-cart-btn .float-cart-total {
+                padding: 1px 6px;
+                font-size: 0.72rem;
+            }
+            #dealer-back-to-top-btn {
+                height: 40px;
+                padding: 0 11px;
+                font-size: 0.76rem;
+            }
+        }
     </style>
 </head>
 <body>
@@ -2150,9 +2238,22 @@
         </div>
     </div>
 
+    <!-- FLOATING QUICK CART & BACK TO TOP DOCK -->
+    <div id="dealer-floating-dock" aria-label="Quick navigation controls">
+        <button type="button" id="dealer-float-cart-btn" onclick="openDealerCartModal()" title="Open Cart &amp; Place Order">
+            <i class="fa-solid fa-bag-shopping" style="color:#fbbf24;"></i>
+            <span id="dealer-float-cart-label">View Cart (0)</span>
+            <span id="dealer-float-cart-total" class="float-cart-total">₹0</span>
+        </button>
+        <button type="button" id="dealer-back-to-top-btn" onclick="scrollDealerToTop()" title="Back to Top">
+            <i class="fa-solid fa-arrow-up"></i>
+            <span>Top</span>
+        </button>
+    </div>
+
     <!-- SCRIPTS -->
     <script src="core.js?v=5.0.0"></script>
-    <script src="dealer.js?v=5.0.0"></script>
+    <script src="dealer.js?v=5.0.1"></script>
 
     <!-- PWA Registration -->
     <script>
