@@ -446,7 +446,174 @@ function canMerchantViewOffers(merchant) {
 
 // State Loading and Initialization
 let _firebaseInitialized = false;
+let _firebaseListenerAttached = false;
+let _hasLoadedFromCloud = false;
 let _isSyncingFromRemote = false;
+let _hasLoadedFromIDB = false;
+let _awaitingInitialSync = false;
+let _pendingCloudSections = new Set();
+let _pendingAtomicOrders = new Map();
+
+function getPortalRole() {
+    if (typeof window === 'undefined') return 'dealer';
+    const path = (window.location.pathname || '').toLowerCase();
+    const title = (document.title || '').toLowerCase();
+    if (path.includes('master_admin.html') || title.includes('master admin') || window.IS_MASTER_ADMIN === true) return 'master_admin';
+    if (path.includes('staff.html') || title.includes('staff')) return 'staff';
+    if (path.includes('admin.html') || title.includes('admin')) return 'admin';
+    return 'dealer';
+}
+window.getPortalRole = getPortalRole;
+
+function isDealerPortal() {
+    return getPortalRole() === 'dealer';
+}
+window.isDealerPortal = isDealerPortal;
+
+// IndexedDB Persistent Local Cache (500MB+ capacity, bypasses 5MB localStorage limit)
+const BMS_IDB_NAME = 'RabbitBathwareDB';
+const BMS_IDB_STORE = 'bms_cache';
+const BMS_IDB_KEY = 'bms_state';
+
+function openBmsIDB() {
+    return new Promise((resolve, reject) => {
+        if (typeof indexedDB === 'undefined') {
+            reject(new Error('IndexedDB unsupported'));
+            return;
+        }
+        const req = indexedDB.open(BMS_IDB_NAME, 1);
+        req.onupgradeneeded = (ev) => {
+            const db = ev.target.result;
+            if (!db.objectStoreNames.contains(BMS_IDB_STORE)) {
+                db.createObjectStore(BMS_IDB_STORE);
+            }
+        };
+        req.onsuccess = (ev) => resolve(ev.target.result);
+        req.onerror = (ev) => reject(ev.target.error);
+    });
+}
+
+function saveStateToIDB(stateObj) {
+    if (!stateObj) return Promise.resolve(false);
+    return openBmsIDB().then(db => {
+        return new Promise((resolve) => {
+            try {
+                const clone = JSON.parse(JSON.stringify(stateObj));
+                const tx = db.transaction(BMS_IDB_STORE, 'readwrite');
+                const store = tx.objectStore(BMS_IDB_STORE);
+                store.put(clone, BMS_IDB_KEY);
+                tx.oncomplete = () => {
+                    // Remove stale legacy localStorage snapshot once IndexedDB stores full state
+                    try {
+                        localStorage.removeItem('bms_state');
+                        localStorage.setItem('bms_state_idb_ts', String(Date.now()));
+                    } catch (err) {}
+                    resolve(true);
+                };
+                tx.onerror = () => resolve(false);
+            } catch (e) {
+                resolve(false);
+            }
+        });
+    }).catch(() => false);
+}
+window.saveStateToIDB = saveStateToIDB;
+
+function loadStateFromIDB() {
+    return openBmsIDB().then(db => {
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(BMS_IDB_STORE, 'readonly');
+                const store = tx.objectStore(BMS_IDB_STORE);
+                const req = store.get(BMS_IDB_KEY);
+                req.onsuccess = () => resolve(req.result || null);
+                req.onerror = () => resolve(null);
+            } catch (e) {
+                resolve(null);
+            }
+        });
+    }).catch(() => null);
+}
+window.loadStateFromIDB = loadStateFromIDB;
+
+function normalizeLoadedState(targetState) {
+    if (!targetState) return;
+    if (!targetState.categories || targetState.categories.length === 0) {
+        targetState.categories = Object.keys(DEFAULT_CATEGORY_TREE);
+    }
+    if (!targetState.categoryTree || Object.keys(targetState.categoryTree).length === 0) {
+        targetState.categoryTree = DEFAULT_CATEGORY_TREE;
+    }
+    if (!targetState.subSubCategoryTree || Object.keys(targetState.subSubCategoryTree).length === 0) {
+        targetState.subSubCategoryTree = JSON.parse(JSON.stringify(DEFAULT_SUB_SUB_CATEGORY_TREE));
+    }
+    if (!targetState.categoryMeta) targetState.categoryMeta = {};
+    (targetState.categories || []).forEach(c => {
+        if (!targetState.categoryMeta[c]) targetState.categoryMeta[c] = { isPublic: true };
+    });
+    if (!Array.isArray(targetState.products)) targetState.products = [];
+    if (!Array.isArray(targetState.merchants)) targetState.merchants = [];
+    if (!Array.isArray(targetState.orders)) targetState.orders = [];
+    if (!Array.isArray(targetState.ledger)) targetState.ledger = [];
+    if (!Array.isArray(targetState.dealerRequests)) targetState.dealerRequests = [];
+    if (!Array.isArray(targetState.dealerActivities)) targetState.dealerActivities = [];
+    if (!Array.isArray(targetState.otpRequests)) targetState.otpRequests = [];
+    if (!targetState.settings) targetState.settings = { ...DEFAULT_SETTINGS };
+    if (!targetState.settings.masterAdminPwd) targetState.settings.masterAdminPwd = targetState.settings.adminPwd || "2628";
+    if (!targetState.settings.adminPwd) targetState.settings.adminPwd = "2628";
+    if (!targetState.settings.staffPwd) targetState.settings.staffPwd = "1122";
+    if (!targetState.settings.firebaseConfigJSON || String(targetState.settings.firebaseConfigJSON).includes('...')) {
+        targetState.settings.firebaseConfigJSON = JSON.stringify(DEFAULT_FIREBASE_CONFIG);
+    }
+    if (targetState.homeBanners && !Array.isArray(targetState.homeBanners)) {
+        targetState.homeBanners = Object.values(targetState.homeBanners);
+    }
+    if (!targetState.homeBanners || targetState.homeBanners.length === 0) targetState.homeBanners = [...DEFAULT_HOME_BANNERS];
+    if (!targetState.homeCategoryCards || targetState.homeCategoryCards.length === 0) targetState.homeCategoryCards = [...DEFAULT_HOME_CATEGORY_CARDS];
+
+    if (Array.isArray(targetState.deletedMerchantIds)) {
+        targetState.merchants = targetState.merchants.filter(m => m && !targetState.deletedMerchantIds.includes(m.id));
+    }
+    if (Array.isArray(targetState.deletedDealerRequestIds)) {
+        targetState.dealerRequests = targetState.dealerRequests.filter(r => r && !targetState.deletedDealerRequestIds.includes(r.id));
+    }
+    if (Array.isArray(targetState.deletedProductIds)) {
+        targetState.products = targetState.products.filter(p => p && !targetState.deletedProductIds.includes(p.id));
+    }
+    if (Array.isArray(targetState.deletedOrderIds)) {
+        targetState.orders = targetState.orders.filter(o => o && !targetState.deletedOrderIds.includes(o.id));
+        targetState.ledger = targetState.ledger.filter(l => l && (!l.orderId || !targetState.deletedOrderIds.includes(l.orderId)));
+    }
+}
+
+function hydrateFromIDBOnBoot() {
+    if (_hasLoadedFromIDB) return;
+    _hasLoadedFromIDB = true;
+    loadStateFromIDB().then((idbState) => {
+        if (!idbState || typeof idbState !== 'object') return;
+        // Never overwrite fresher live cloud data with cached IndexedDB snapshot
+        if (_hasLoadedFromCloud) return;
+        _isSyncingFromRemote = true;
+        try {
+            normalizeLoadedState(idbState);
+            const role = getPortalRole();
+            if (role === 'staff' && typeof sanitizeStaffData === 'function') {
+                sanitizeStaffData(idbState);
+            }
+            state = idbState;
+            _awaitingInitialSync = false;
+            invalidatePerformanceCache();
+            window.dispatchEvent(new CustomEvent('bms_remote_sync', { detail: state }));
+            if (typeof refreshCurrentTab === 'function') {
+                refreshCurrentTab();
+            } else if (typeof renderDashboard === 'function') {
+                renderDashboard();
+            }
+        } finally {
+            _isSyncingFromRemote = false;
+        }
+    });
+}
 
 // Global Debounce Utility
 function debounce(func, delay = 200) {
@@ -621,7 +788,10 @@ function reconcileDispatchedOrdersToLedger(targetState) {
 }
 window.reconcileDispatchedOrdersToLedger = reconcileDispatchedOrdersToLedger;
 
+let _localAdminWriteOccurred = false;
+
 function initFirebaseSync() {
+    if (_firebaseListenerAttached) return;
     try {
         if (typeof firebase === 'undefined') {
             console.warn("Firebase SDK not loaded.");
@@ -639,11 +809,18 @@ function initFirebaseSync() {
         }
         window.firebaseDB = firebase.database();
         _firebaseInitialized = true;
+        _firebaseListenerAttached = true;
         console.log("Firebase Realtime Cloud Database connected successfully! (rabbitbathware-d9d1b)");
 
-        // Realtime Listener across all India branches & devices
+        // Realtime Listener across all branches & devices
         window.firebaseDB.ref("bms_state").on("value", (snapshot) => {
             const remoteVal = snapshot.val();
+            const role = getPortalRole();
+            const isReadOnlyCatalogRole = (role === 'dealer' || role === 'staff');
+
+            _hasLoadedFromCloud = true;
+            _awaitingInitialSync = false;
+
             if (remoteVal && typeof remoteVal === 'object' && Object.keys(remoteVal).length > 0) {
                 _isSyncingFromRemote = true;
                 
@@ -656,28 +833,24 @@ function initFirebaseSync() {
 
                 // Track & merge tombstones so permanently deleted items are NEVER resurrected
                 const remoteDeletedMerchants = Array.isArray(remoteVal.deletedMerchantIds) ? remoteVal.deletedMerchantIds : [];
-                const localDeletedMerchants = (state && Array.isArray(state.deletedMerchantIds)) ? state.deletedMerchantIds : [];
+                const localDeletedMerchants = (!isReadOnlyCatalogRole && _localAdminWriteOccurred && state && Array.isArray(state.deletedMerchantIds)) ? state.deletedMerchantIds : [];
                 const allDeletedMerchants = Array.from(new Set([...remoteDeletedMerchants, ...localDeletedMerchants]));
                 remoteVal.deletedMerchantIds = allDeletedMerchants;
-                if (state) state.deletedMerchantIds = allDeletedMerchants;
 
                 const remoteDeletedReqs = Array.isArray(remoteVal.deletedDealerRequestIds) ? remoteVal.deletedDealerRequestIds : [];
-                const localDeletedReqs = (state && Array.isArray(state.deletedDealerRequestIds)) ? state.deletedDealerRequestIds : [];
+                const localDeletedReqs = (!isReadOnlyCatalogRole && _localAdminWriteOccurred && state && Array.isArray(state.deletedDealerRequestIds)) ? state.deletedDealerRequestIds : [];
                 const allDeletedReqs = Array.from(new Set([...remoteDeletedReqs, ...localDeletedReqs]));
                 remoteVal.deletedDealerRequestIds = allDeletedReqs;
-                if (state) state.deletedDealerRequestIds = allDeletedReqs;
 
                 const remoteDeletedProducts = Array.isArray(remoteVal.deletedProductIds) ? remoteVal.deletedProductIds : [];
-                const localDeletedProducts = (state && Array.isArray(state.deletedProductIds)) ? state.deletedProductIds : [];
+                const localDeletedProducts = (!isReadOnlyCatalogRole && _localAdminWriteOccurred && state && Array.isArray(state.deletedProductIds)) ? state.deletedProductIds : [];
                 const allDeletedProducts = Array.from(new Set([...remoteDeletedProducts, ...localDeletedProducts]));
                 remoteVal.deletedProductIds = allDeletedProducts;
-                if (state) state.deletedProductIds = allDeletedProducts;
 
                 const remoteDeletedOrders = Array.isArray(remoteVal.deletedOrderIds) ? remoteVal.deletedOrderIds : [];
-                const localDeletedOrders = (state && Array.isArray(state.deletedOrderIds)) ? state.deletedOrderIds : [];
+                const localDeletedOrders = (!isReadOnlyCatalogRole && _localAdminWriteOccurred && state && Array.isArray(state.deletedOrderIds)) ? state.deletedOrderIds : [];
                 const allDeletedOrders = Array.from(new Set([...remoteDeletedOrders, ...localDeletedOrders]));
                 remoteVal.deletedOrderIds = allDeletedOrders;
-                if (state) state.deletedOrderIds = allDeletedOrders;
 
                 // Strip any deleted items from remoteVal
                 if (Array.isArray(remoteVal.merchants)) {
@@ -696,10 +869,10 @@ function initFirebaseSync() {
                     remoteVal.ledger = remoteVal.ledger.filter(l => l && (!l.orderId || !allDeletedOrders.includes(l.orderId)));
                 }
 
-                // Smart Merge to ensure locally added data (e.g. from Mobile) is never lost
+                // Only Admin / Master Admin with active offline edits in this session can merge additions back to cloud.
+                // Dealer & Staff Portals NEVER merge stale local products/merchants back onto Firebase.
                 let hasLocalAdditions = false;
-                if (state) {
-                    // 1. Merge Merchants (excluding deleted)
+                if (!isReadOnlyCatalogRole && _localAdminWriteOccurred && state) {
                     if (Array.isArray(state.merchants) && state.merchants.length > 0) {
                         const remoteMerchants = Array.isArray(remoteVal.merchants) ? remoteVal.merchants : [];
                         const mergedMerchants = [...remoteMerchants];
@@ -713,7 +886,6 @@ function initFirebaseSync() {
                         remoteVal.merchants = mergedMerchants;
                     }
 
-                    // 2. Merge Products (excluding deleted)
                     if (Array.isArray(state.products) && state.products.length > 0) {
                         const remoteProducts = Array.isArray(remoteVal.products) ? remoteVal.products : [];
                         const mergedProducts = [...remoteProducts];
@@ -727,7 +899,6 @@ function initFirebaseSync() {
                         remoteVal.products = mergedProducts;
                     }
 
-                    // 3. Merge Orders (excluding deleted)
                     if (Array.isArray(state.orders) && state.orders.length > 0) {
                         const remoteOrders = Array.isArray(remoteVal.orders) ? remoteVal.orders : [];
                         const mergedOrders = [...remoteOrders];
@@ -741,7 +912,6 @@ function initFirebaseSync() {
                         remoteVal.orders = mergedOrders;
                     }
 
-                    // 4. Merge Dealer Requests (excluding deleted)
                     if (Array.isArray(state.dealerRequests) && state.dealerRequests.length > 0) {
                         const remoteReqs = Array.isArray(remoteVal.dealerRequests) ? remoteVal.dealerRequests : [];
                         const mergedReqs = [...remoteReqs];
@@ -755,20 +925,6 @@ function initFirebaseSync() {
                         remoteVal.dealerRequests = mergedReqs;
                     }
 
-                    // 5. Merge Home Banners (protect custom banners with images)
-                    if (Array.isArray(state.homeBanners) && state.homeBanners.length > 0) {
-                        const remoteBanners = Array.isArray(remoteVal.homeBanners) ? remoteVal.homeBanners : [];
-                        const hasCustomInRemote = remoteBanners.some(b => b && (b.imageUrl || b.mobileImageUrl));
-                        const hasCustomInLocal = state.homeBanners.some(b => b && (b.imageUrl || b.mobileImageUrl));
-                        if (hasCustomInRemote) {
-                            remoteVal.homeBanners = remoteBanners;
-                        } else if (hasCustomInLocal) {
-                            remoteVal.homeBanners = state.homeBanners;
-                            hasLocalAdditions = true;
-                        }
-                    }
-
-                    // 6. Merge Ledger (protect local ledger transactions & ensure array)
                     const remoteLedger = Array.isArray(remoteVal.ledger) ? remoteVal.ledger : [];
                     const mergedLedger = [...remoteLedger];
                     if (Array.isArray(state.ledger) && state.ledger.length > 0) {
@@ -784,31 +940,37 @@ function initFirebaseSync() {
                     remoteVal.ledger = mergedLedger;
                 }
 
-                if (!Array.isArray(remoteVal.ledger)) {
-                    remoteVal.ledger = [];
+                normalizeLoadedState(remoteVal);
+                if (_pendingAtomicOrders.size > 0) {
+                    const remoteOrderIds = new Set((remoteVal.orders || []).map(o => o && o.id).filter(Boolean));
+                    _pendingAtomicOrders.forEach((pendingOrd, ordId) => {
+                        if (remoteOrderIds.has(ordId) || (allDeletedOrders && allDeletedOrders.includes(ordId))) {
+                            _pendingAtomicOrders.delete(ordId);
+                        } else if (pendingOrd) {
+                            remoteVal.orders.push(pendingOrd);
+                        }
+                    });
                 }
-
                 state = remoteVal;
 
-                // Self-healing: Reconcile dispatched orders into state.ledger if missing
-                if (typeof reconcileDispatchedOrdersToLedger === 'function') {
+                // Only Admin / Master Admin reconcile missing ledger entries
+                if (!isReadOnlyCatalogRole && typeof reconcileDispatchedOrdersToLedger === 'function') {
                     if (reconcileDispatchedOrdersToLedger(state)) {
                         hasLocalAdditions = true;
                     }
                 }
-                const isStaffSession = typeof window !== 'undefined' && (window.location.pathname.includes('staff.html') || document.title.includes('Staff'));
-                if (isStaffSession && typeof sanitizeStaffData === 'function') {
+                if (role === 'staff' && typeof sanitizeStaffData === 'function') {
                     sanitizeStaffData(state);
                 }
-                try {
-                    localStorage.setItem("bms_state", JSON.stringify(state));
-                } catch(e) {}
+
+                // Persist full 7.92MB+ state in IndexedDB cleanly (and remove legacy <5MB localStorage bms_state)
+                saveStateToIDB(state);
                 invalidatePerformanceCache();
                 _isSyncingFromRemote = false;
                 
-                // If local had newer items not yet in cloud, push merged state back to cloud
-                if (hasLocalAdditions) {
-                    console.log("Local items merged with cloud state, syncing back to Firebase...");
+                // Only Admin / Master Admin push reconciled additions back up
+                if (hasLocalAdditions && !isReadOnlyCatalogRole) {
+                    console.log("Admin offline/reconciled updates merged with cloud state, syncing back...");
                     debouncedCloudPush();
                 }
 
@@ -820,9 +982,11 @@ function initFirebaseSync() {
                     renderDashboard();
                 }
             } else {
-                // If cloud database is empty, seed it with current local state!
-                console.log("Cloud RTDB is empty. Seeding local state to Firebase...");
-                syncToCloud();
+                // Only Admin / Master Admin can seed a truly empty Firebase database (NEVER Dealer/Staff)
+                if (!isReadOnlyCatalogRole && state && Array.isArray(state.products) && state.products.length > 0) {
+                    console.log("Cloud RTDB is empty. Seeding initial state to Firebase...");
+                    syncToCloud(true);
+                }
             }
         });
     } catch (e) {
@@ -831,11 +995,157 @@ function initFirebaseSync() {
 }
 window.initFirebaseSync = initFirebaseSync;
 
-const debouncedCloudPush = debounce(() => {
-    if (_isSyncingFromRemote || !_firebaseInitialized || !window.firebaseDB) return;
+// Atomic Cloud Transaction Helpers for Multi-User Dealer Portal Safety
+async function cloudSubmitOrder(newOrder) {
+    if (!newOrder || !newOrder.id) return false;
+    const cleanOrder = JSON.parse(JSON.stringify(newOrder));
+    if (!state.orders) state.orders = [];
+    const idx = state.orders.findIndex(o => o && o.id === cleanOrder.id);
+    if (idx >= 0) state.orders[idx] = cleanOrder;
+    else state.orders.push(cleanOrder);
+    _pendingAtomicOrders.set(cleanOrder.id, cleanOrder);
+    saveStateToIDB(state);
+
+    if (!_firebaseInitialized || !window.firebaseDB) {
+        if (typeof initFirebaseSync === 'function') initFirebaseSync();
+    }
+    if (!_firebaseInitialized || !window.firebaseDB) return false;
+
+    const ordersRef = window.firebaseDB.ref("bms_state/orders");
     try {
-        const isStaff = typeof window !== 'undefined' && (window.location.pathname.includes('staff.html') || document.title.includes('Staff'));
-        if (isStaff) {
+        const txResult = await ordersRef.transaction((currentOrders) => {
+            const list = Array.isArray(currentOrders)
+                ? currentOrders.filter(Boolean)
+                : (currentOrders && typeof currentOrders === 'object' ? Object.values(currentOrders).filter(Boolean) : []);
+            const existingIdx = list.findIndex(o => o && o.id === cleanOrder.id);
+            if (existingIdx >= 0) {
+                list[existingIdx] = cleanOrder;
+            } else {
+                list.push(cleanOrder);
+            }
+            return list;
+        });
+        if (txResult && txResult.committed) {
+            return true;
+        }
+    } catch (err) {
+        console.warn("Atomic order transaction failed, attempting read-merge-set fallback:", err);
+    }
+
+    // Fallback: direct read -> merge -> set if transaction aborted/conflicted
+    try {
+        const snap = await ordersRef.once('value');
+        const currentOrders = snap ? snap.val() : null;
+        const list = Array.isArray(currentOrders)
+            ? currentOrders.filter(Boolean)
+            : (currentOrders && typeof currentOrders === 'object' ? Object.values(currentOrders).filter(Boolean) : []);
+        const existingIdx = list.findIndex(o => o && o.id === cleanOrder.id);
+        if (existingIdx >= 0) {
+            list[existingIdx] = cleanOrder;
+        } else {
+            list.push(cleanOrder);
+        }
+        await ordersRef.set(list);
+        return true;
+    } catch (fallbackErr) {
+        console.warn("Atomic order fallback submit error:", fallbackErr);
+        return false;
+    }
+}
+window.cloudSubmitOrder = cloudSubmitOrder;
+
+function cloudRemoveOrderById(orderId) {
+    if (!orderId) return Promise.resolve(false);
+    if (Array.isArray(state.orders)) {
+        state.orders = state.orders.filter(o => o && o.id !== orderId);
+    }
+    saveStateToIDB(state);
+    if (!_firebaseInitialized || !window.firebaseDB) return Promise.resolve(false);
+    return window.firebaseDB.ref("bms_state/orders").transaction((currentOrders) => {
+        const list = Array.isArray(currentOrders) ? currentOrders.filter(Boolean) : (currentOrders ? Object.values(currentOrders).filter(Boolean) : []);
+        return list.filter(o => o && o.id !== orderId);
+    }).catch(err => {
+        console.warn("Atomic order remove error:", err);
+        return false;
+    });
+}
+window.cloudRemoveOrderById = cloudRemoveOrderById;
+
+function cloudSubmitDealerRequest(newReq) {
+    if (!newReq || !newReq.id) return Promise.resolve(false);
+    if (!state.dealerRequests) state.dealerRequests = [];
+    state.dealerRequests.push(newReq);
+    saveStateToIDB(state);
+    if (!_firebaseInitialized || !window.firebaseDB) return Promise.resolve(false);
+    const cleanReq = JSON.parse(JSON.stringify(newReq));
+    return window.firebaseDB.ref("bms_state/dealerRequests").transaction((currentReqs) => {
+        const list = Array.isArray(currentReqs) ? currentReqs.filter(Boolean) : (currentReqs ? Object.values(currentReqs).filter(Boolean) : []);
+        if (!list.some(r => r && r.id === cleanReq.id)) {
+            list.push(cleanReq);
+        }
+        return list;
+    }).catch(err => {
+        console.warn("Atomic dealer request error:", err);
+        return false;
+    });
+}
+window.cloudSubmitDealerRequest = cloudSubmitDealerRequest;
+
+function cloudUpdateMerchantFields(merchantId, patchObj) {
+    if (!merchantId || !patchObj || typeof patchObj !== 'object') return Promise.resolve(false);
+    saveStateToIDB(state);
+    if (!_firebaseInitialized || !window.firebaseDB) return Promise.resolve(false);
+    const cleanPatch = JSON.parse(JSON.stringify(patchObj));
+    return window.firebaseDB.ref("bms_state/merchants").transaction((currentMerchants) => {
+        const list = Array.isArray(currentMerchants) ? currentMerchants.filter(Boolean) : (currentMerchants ? Object.values(currentMerchants).filter(Boolean) : []);
+        const idx = list.findIndex(m => m && (m.id === merchantId || m.uid === merchantId));
+        if (idx >= 0) {
+            Object.assign(list[idx], cleanPatch);
+        }
+        return list;
+    }).catch(err => {
+        console.warn("Atomic merchant update error:", err);
+        return false;
+    });
+}
+window.cloudUpdateMerchantFields = cloudUpdateMerchantFields;
+
+function cloudRecordActivity(entry) {
+    if (!entry || !entry.id) return Promise.resolve(false);
+    saveStateToIDB(state);
+    if (!_firebaseInitialized || !window.firebaseDB) return Promise.resolve(false);
+    const cleanEntry = JSON.parse(JSON.stringify(entry));
+    return window.firebaseDB.ref("bms_state/dealerActivities").transaction((currentActs) => {
+        const list = Array.isArray(currentActs) ? currentActs.filter(Boolean) : (currentActs ? Object.values(currentActs).filter(Boolean) : []);
+        if (!list.some(a => a && a.id === cleanEntry.id)) {
+            list.unshift(cleanEntry);
+        }
+        if (list.length > 250) list.length = 250;
+        return list;
+    }).catch(err => {
+        console.warn("Atomic activity log error:", err);
+        return false;
+    });
+}
+window.cloudRecordActivity = cloudRecordActivity;
+
+function pushSectionsToFirebase(sectionsArr = []) {
+    if (_isSyncingFromRemote || !_firebaseInitialized || !window.firebaseDB) return;
+    const role = getPortalRole();
+
+    // RULE 1: Dealer Portal NEVER overwrites bms_state or products/merchants/ledger!
+    if (role === 'dealer') {
+        console.warn("Blocked whole-state cloud write from Dealer Portal (Read-Only catalog protection).");
+        return;
+    }
+
+    // RULE 2: Do not push un-synced pre-load cache over Firebase
+    if (!_hasLoadedFromCloud) {
+        return;
+    }
+
+    try {
+        if (role === 'staff') {
             if (state.orders) window.firebaseDB.ref("bms_state/orders").set(JSON.parse(JSON.stringify(state.orders)));
             if (state.dealerRequests) window.firebaseDB.ref("bms_state/dealerRequests").set(JSON.parse(JSON.stringify(state.dealerRequests)));
             if (state.products && Array.isArray(state.products)) {
@@ -854,52 +1164,94 @@ const debouncedCloudPush = debounce(() => {
             return;
         }
 
-        const cleanState = JSON.parse(JSON.stringify(state));
-        window.firebaseDB.ref("bms_state").set(cleanState).catch(err => {
-            console.warn("Cloud sync push error:", err);
+        // Admin / Master Admin Section-Wise Push (prevents 7.92MB monolithic overwrite & protects live dealer orders)
+        const targetSections = (Array.isArray(sectionsArr) && sectionsArr.length > 0)
+            ? Array.from(new Set(sectionsArr))
+            : Array.from(_pendingCloudSections);
+        _pendingCloudSections.clear();
+
+        if (targetSections.length > 0) {
+            targetSections.forEach(sec => {
+                if (state[sec] === undefined) return;
+                const cleanSec = JSON.parse(JSON.stringify(state[sec]));
+                window.firebaseDB.ref(`bms_state/${sec}`).set(cleanSec).catch(err => {
+                    console.warn(`Cloud sync error for section ${sec}:`, err);
+                });
+            });
+            return;
+        }
+
+        // General Admin save without explicit section list: push child sections individually
+        // while keeping orders & dealerRequests atomic-safe against simultaneous dealer submissions
+        const childKeys = [
+            'categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta',
+            'products', 'merchants', 'ledger', 'offers', 'settings',
+            'homeBanners', 'homeCategoryCards', 'dealerActivities', 'otpRequests',
+            'deletedProductIds', 'deletedMerchantIds', 'deletedOrderIds', 'deletedDealerRequestIds'
+        ];
+        childKeys.forEach(k => {
+            if (state[k] !== undefined) {
+                window.firebaseDB.ref(`bms_state/${k}`).set(JSON.parse(JSON.stringify(state[k]))).catch(() => {});
+            }
         });
+
+        if (state.orders !== undefined) {
+            const localOrders = JSON.parse(JSON.stringify(state.orders));
+            const delOrderIds = Array.isArray(state.deletedOrderIds) ? state.deletedOrderIds : [];
+            window.firebaseDB.ref("bms_state/orders").transaction((remoteOrders) => {
+                const rList = Array.isArray(remoteOrders) ? remoteOrders.filter(Boolean) : [];
+                const mergedMap = new Map();
+                // Keep remote orders not explicitly deleted in Admin
+                rList.forEach(ro => {
+                    if (ro && ro.id && !delOrderIds.includes(ro.id)) mergedMap.set(ro.id, ro);
+                });
+                // Apply Admin's updated/created orders
+                localOrders.forEach(lo => {
+                    if (lo && lo.id && !delOrderIds.includes(lo.id)) mergedMap.set(lo.id, lo);
+                });
+                return Array.from(mergedMap.values());
+            }).catch(() => {});
+        }
+
+        if (state.dealerRequests !== undefined) {
+            const localReqs = JSON.parse(JSON.stringify(state.dealerRequests));
+            const delReqIds = Array.isArray(state.deletedDealerRequestIds) ? state.deletedDealerRequestIds : [];
+            window.firebaseDB.ref("bms_state/dealerRequests").transaction((remoteReqs) => {
+                const rList = Array.isArray(remoteReqs) ? remoteReqs.filter(Boolean) : [];
+                const mergedMap = new Map();
+                rList.forEach(rr => {
+                    if (rr && rr.id && !delReqIds.includes(rr.id)) mergedMap.set(rr.id, rr);
+                });
+                localReqs.forEach(lr => {
+                    if (lr && lr.id && !delReqIds.includes(lr.id)) mergedMap.set(lr.id, lr);
+                });
+                return Array.from(mergedMap.values());
+            }).catch(() => {});
+        }
     } catch (e) {
-        console.error("Error pushing state to Firebase:", e);
+        console.error("Error pushing sections to Firebase:", e);
     }
+}
+
+const debouncedCloudPush = debounce(() => {
+    pushSectionsToFirebase();
 }, 600);
 
-function instantCloudPush() {
-    if (!_firebaseInitialized || !window.firebaseDB) return;
-    try {
-        const isStaff = typeof window !== 'undefined' && (window.location.pathname.includes('staff.html') || document.title.includes('Staff'));
-        if (isStaff) {
-            if (state.orders) window.firebaseDB.ref("bms_state/orders").set(JSON.parse(JSON.stringify(state.orders)));
-            if (state.dealerRequests) window.firebaseDB.ref("bms_state/dealerRequests").set(JSON.parse(JSON.stringify(state.dealerRequests)));
-            if (state.products && Array.isArray(state.products)) {
-                const stockMap = {};
-                state.products.forEach(p => { if (p && p.id) stockMap[p.id] = (p.stock || 0); });
-                window.firebaseDB.ref("bms_state/products").once('value').then(snap => {
-                    const cProds = snap.val();
-                    if (cProds && Array.isArray(cProds)) {
-                        cProds.forEach(cp => {
-                            if (cp && cp.id && stockMap[cp.id] !== undefined) cp.stock = stockMap[cp.id];
-                        });
-                        window.firebaseDB.ref("bms_state/products").set(cProds);
-                    }
-                }).catch(() => {});
-            }
-            return;
-        }
-
-        const cleanState = JSON.parse(JSON.stringify(state));
-        window.firebaseDB.ref("bms_state").set(cleanState).catch(err => {
-            console.warn("Instant cloud push error:", err);
-        });
-    } catch (e) {
-        console.error("Error in instantCloudPush:", e);
-    }
+function instantCloudPush(sections = []) {
+    pushSectionsToFirebase(sections);
 }
 window.instantCloudPush = instantCloudPush;
 
-function syncToCloud(immediate = false) {
+function syncToCloud(immediate = false, sections = []) {
     if (_isSyncingFromRemote) return;
+    if (isDealerPortal()) return; // Hard block: Dealer Portal uses atomic cloud* helpers only
+    if (Array.isArray(sections)) {
+        sections.forEach(s => _pendingCloudSections.add(s));
+    } else if (typeof sections === 'string' && sections) {
+        _pendingCloudSections.add(sections);
+    }
     if (immediate) {
-        instantCloudPush();
+        instantCloudPush(Array.from(_pendingCloudSections));
     } else {
         debouncedCloudPush();
     }
@@ -907,148 +1259,47 @@ function syncToCloud(immediate = false) {
 window.syncToCloud = syncToCloud;
 
 function loadState() {
+    const role = getPortalRole();
+    const isReadOnlyCatalogRole = (role === 'dealer' || role === 'staff');
+
+    // Never wipe already-loaded memory state back to empty defaults when loadState() is re-invoked after boot
+    const alreadyHasData = _hasLoadedFromCloud || (state && ((Array.isArray(state.products) && state.products.length > 0) || (Array.isArray(state.merchants) && state.merchants.length > 0)));
+    if (alreadyHasData) {
+        hydrateFromIDBOnBoot();
+        initFirebaseSync();
+        return;
+    }
+
+    // Only read legacy localStorage if it exists, otherwise start clean and hydrate from IndexedDB + Firebase
     const saved = localStorage.getItem("bms_state");
     if (saved) {
         try {
             state = JSON.parse(saved);
-            if (!state.categories || state.categories.length === 0) {
-                state.categories = Object.keys(DEFAULT_CATEGORY_TREE);
-            }
-            if (!state.categoryTree || Object.keys(state.categoryTree).length === 0) {
-                state.categoryTree = DEFAULT_CATEGORY_TREE;
-            }
-            if (!state.categoryMeta) state.categoryMeta = {};
-            // Ensure default metadata for all categories
-            (state.categories || []).forEach(c => {
-                if (!state.categoryMeta[c]) {
-                    state.categoryMeta[c] = { isPublic: true };
-                }
-            });
-
-            if (!state.products || state.products.length === 0) {
-                state.products = [...DEFAULT_PRODUCTS];
-            } else {
-                state.products.forEach(p => {
-                    if (!p.grade) p.grade = 'Premium';
-                    if (!p.material) {
-                        const sub = (p.subcategory || '').toLowerCase();
-                        if (sub.includes('steel')) p.material = '304 Stainless Steel';
-                        else if (sub.includes('quartz')) p.material = 'Quartz Granite';
-                        else if (sub.includes('pvc') || sub.includes('vanity')) p.material = 'Waterproof PVC';
-                        else if (sub.includes('frp') || sub.includes('drain') || sub.includes('manhole')) p.material = 'Heavy Duty FRP';
-                        else if (sub.includes('cp') || sub.includes('fitting') || sub.includes('seat')) p.material = 'Standard PP';
-                        else p.material = 'Vitreous China';
-                    }
-                });
-                // Ensure new demo items (prod-5-std, prod-5-com, prod-6-std) are populated if missing
-                DEFAULT_PRODUCTS.forEach(dp => {
-                    if (!state.products.some(p => p.id === dp.id)) {
-                        state.products.push(dp);
-                    }
-                });
-            }
-            if (!state.merchants || state.merchants.length === 0) {
-                state.merchants = [...DEFAULT_MERCHANTS];
-            } else {
-                state.merchants.forEach(m => {
-                    if (!m.uid) m.uid = generateMerchantUID(m);
-                    if (!m.pin || m.pin.length < 6) {
-                        if (m.pin === '1234') m.pin = '123456';
-                        else if (m.pin === '5678') m.pin = '567890';
-                        else if (m.pin === '1122') m.pin = '112233';
-                        else if (m.pin) m.pin = (m.pin + '000000').slice(0, 6);
-                        else m.pin = '123456';
-                    }
-                    if (m.creditDays === undefined || m.creditDays === null) m.creditDays = 30;
-                    if (m.orderCycleDays === undefined || m.orderCycleDays === null) m.orderCycleDays = 15;
-                    if (!m.allowedGrades || !Array.isArray(m.allowedGrades) || m.allowedGrades.length === 0) {
-                        const dm = DEFAULT_MERCHANTS.find(d => d.id === m.id || d.uid === m.uid);
-                        m.allowedGrades = dm ? [...dm.allowedGrades] : ['Premium', 'ROK'];
-                    }
-                    if (!m.allowedPrivateCategories || !Array.isArray(m.allowedPrivateCategories)) {
-                        m.allowedPrivateCategories = [];
-                    }
-                });
-                DEFAULT_MERCHANTS.forEach(dm => {
-                    if (!state.merchants.some(m => m.id === dm.id || m.uid === dm.uid)) {
-                        if (!state.deletedMerchantIds || !state.deletedMerchantIds.includes(dm.id)) {
-                            state.merchants.push(dm);
-                        }
-                    }
-                });
-            }
-            if (!state.orders) state.orders = [];
-            if (!state.ledger) state.ledger = [];
-            if (typeof reconcileDispatchedOrdersToLedger === 'function') {
+            normalizeLoadedState(state);
+            if (!isReadOnlyCatalogRole && typeof reconcileDispatchedOrdersToLedger === 'function') {
                 reconcileDispatchedOrdersToLedger(state);
             }
-            if (!state.settings) state.settings = { ...DEFAULT_SETTINGS };
-            if (!state.settings.masterAdminPwd) {
-                state.settings.masterAdminPwd = state.settings.adminPwd || "2628";
-            }
-            if (!state.settings.adminPwd) {
-                state.settings.adminPwd = "2628";
-            }
-            if (!state.settings.staffPwd) {
-                state.settings.staffPwd = "1122";
-            }
-            if (!state.settings.firebaseConfigJSON || state.settings.firebaseConfigJSON.includes('...')) {
-                state.settings.firebaseConfigJSON = JSON.stringify(DEFAULT_FIREBASE_CONFIG);
-            }
-            if (state.homeBanners && !Array.isArray(state.homeBanners)) {
-                state.homeBanners = Object.values(state.homeBanners);
-            }
-            if (!state.homeBanners || state.homeBanners.length === 0) state.homeBanners = [...DEFAULT_HOME_BANNERS];
-            if (!state.homeCategoryCards || state.homeCategoryCards.length === 0) state.homeCategoryCards = [...DEFAULT_HOME_CATEGORY_CARDS];
-            if (!state.dealerRequests) state.dealerRequests = [];
-            if (!state.dealerActivities) state.dealerActivities = [];
-            if (!state.otpRequests) state.otpRequests = [];
-            if (!state.offers) state.offers = [
-                {
-                    id: "offer-1",
-                    productId: "prod-1",
-                    model: "One Piece Closet - Rimless Tornado 4D",
-                    category: "Ceramic Sanitary Ware",
-                    regularPrice: 4200,
-                    offerPrice: 3200,
-                    billRate: 1500,
-                    minQty: 10,
-                    badge: "Special Bulk Offer",
-                    description: "Minimum 10 pcs quantity required for offer rate.",
-                    active: true
-                }
-            ];
         } catch (e) {
             console.error("Error loading state from localStorage", e);
-            initStateDefaults();
+            initStateDefaults(true);
         }
     } else {
-        initStateDefaults();
+        // Initialize clean lightweight structure (no stale DEFAULT_PRODUCTS overwrite) while IndexedDB + Firebase load
+        initStateDefaults(true);
+        _awaitingInitialSync = true;
     }
-    if (state) {
-        if (Array.isArray(state.deletedMerchantIds) && Array.isArray(state.merchants)) {
-            state.merchants = state.merchants.filter(m => m && !state.deletedMerchantIds.includes(m.id));
-        }
-        if (Array.isArray(state.deletedDealerRequestIds) && Array.isArray(state.dealerRequests)) {
-            state.dealerRequests = state.dealerRequests.filter(r => r && !state.deletedDealerRequestIds.includes(r.id));
-        }
-        if (Array.isArray(state.deletedProductIds) && Array.isArray(state.products)) {
-            state.products = state.products.filter(p => p && !state.deletedProductIds.includes(p.id));
-        }
-        if (Array.isArray(state.deletedOrderIds) && Array.isArray(state.orders)) {
-            state.orders = state.orders.filter(o => o && !state.deletedOrderIds.includes(o.id));
-        }
-    }
-    migrateProductCategories();
-    invalidatePerformanceCache();
-    const isStaffSessionLocal = typeof window !== 'undefined' && (window.location.pathname.includes('staff.html') || document.title.includes('Staff'));
-    if (isStaffSessionLocal && typeof sanitizeStaffData === 'function') {
+
+    if (role === 'staff' && typeof sanitizeStaffData === 'function') {
         sanitizeStaffData(state);
     }
+    invalidatePerformanceCache();
+
+    // Hydrate full 7.92MB+ cached state from IndexedDB (~20ms) and connect live Firebase listener
+    hydrateFromIDBOnBoot();
     initFirebaseSync();
 }
 
-function initStateDefaults() {
+function initStateDefaults(skipSave = false) {
     const defaultMeta = {};
     Object.keys(DEFAULT_CATEGORY_TREE).forEach(c => {
         defaultMeta[c] = { isPublic: true };
@@ -1058,9 +1309,9 @@ function initStateDefaults() {
         categoryTree: DEFAULT_CATEGORY_TREE,
         categories: Object.keys(DEFAULT_CATEGORY_TREE),
         categoryMeta: defaultMeta,
-        products: [...DEFAULT_PRODUCTS],
-        merchants: [...DEFAULT_MERCHANTS],
-        offers: [
+        products: skipSave ? [] : [...DEFAULT_PRODUCTS],
+        merchants: skipSave ? [] : [...DEFAULT_MERCHANTS],
+        offers: skipSave ? [] : [
             {
                 id: "offer-1",
                 productId: "prod-1",
@@ -1081,25 +1332,41 @@ function initStateDefaults() {
         homeBanners: [...DEFAULT_HOME_BANNERS],
         homeCategoryCards: [...DEFAULT_HOME_CATEGORY_CARDS],
         dealerRequests: [],
+        dealerActivities: [],
         otpRequests: []
     };
-    saveState();
+    if (!skipSave) {
+        saveState();
+    }
 }
 
-function saveState() {
-    try {
-        localStorage.setItem("bms_state", JSON.stringify(state));
-    } catch (e) {
-        console.error("Error saving state to localStorage", e);
-        if (e.name === 'QuotaExceededError') {
-            console.warn("LocalStorage quota exceeded! Please connect Firebase Realtime DB in Settings.");
-        }
+function saveState(sections = []) {
+    const role = getPortalRole();
+    if (role === 'admin' || role === 'master_admin') {
+        _localAdminWriteOccurred = true;
     }
+
+    // Store full state (including all photos) in IndexedDB cleanly without 5MB cap
+    saveStateToIDB(state);
+
+    // Keep legacy localStorage clean so stale <5MB snapshots never persist after QuotaExceededError
+    try {
+        const raw = JSON.stringify(state);
+        if (raw.length < 3800000) {
+            localStorage.setItem("bms_state", raw);
+        } else {
+            localStorage.removeItem("bms_state");
+        }
+    } catch (e) {
+        try { localStorage.removeItem("bms_state"); } catch (err) {}
+    }
+
     invalidatePerformanceCache();
-    syncToCloud();
+    syncToCloud(false, sections);
 }
 
 function migrateProductCategories() {
+    if (isDealerPortal()) return;
     let modified = false;
     (state.products || []).forEach(p => {
         if (p.category === 'Steel Sink') {
@@ -1119,7 +1386,7 @@ function migrateProductCategories() {
             modified = true;
         }
     });
-    if (modified) saveState();
+    if (modified) saveState(['products']);
 }
 
 // Quality Grade definitions
@@ -3445,8 +3712,18 @@ function recordDealerActivity(merchantId, actionType, details = {}) {
     state.dealerActivities.unshift(entry);
     if (state.dealerActivities.length > 250) state.dealerActivities.pop();
 
-    if (typeof saveState === 'function') saveState();
-    if (typeof syncToCloud === 'function') syncToCloud();
+    if (isDealerPortal()) {
+        if (typeof cloudRecordActivity === 'function') cloudRecordActivity(entry);
+        if (m && typeof cloudUpdateMerchantFields === 'function') {
+            const patch = { activityLog: m.activityLog };
+            ['visits', 'lastVisit', 'pdfCount', 'lastPdfAt', 'lastPdfMode', 'lastCartAt', 'cartCount', 'lastOrderAt', 'lastLockoutAt'].forEach(k => {
+                if (m[k] !== undefined) patch[k] = m[k];
+            });
+            cloudUpdateMerchantFields(m.id, patch);
+        }
+    } else {
+        if (typeof saveState === 'function') saveState(['dealerActivities', 'merchants']);
+    }
     return entry;
 }
 window.recordDealerActivity = recordDealerActivity;

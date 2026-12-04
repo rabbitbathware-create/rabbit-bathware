@@ -526,7 +526,9 @@
 
     function submitNewDealerRequest(e) {
         e.preventDefault();
-        if (typeof loadState === 'function') loadState();
+        if (!state || !Array.isArray(state.merchants) || state.merchants.length === 0) {
+            if (typeof loadState === 'function') loadState();
+        }
 
         const shopName = document.getElementById('req-shop-name').value.trim();
         const ownerName = document.getElementById('req-owner-name').value.trim();
@@ -636,9 +638,12 @@
             cartItems: inquiryItems
         };
 
-        state.dealerRequests.push(newReq);
-        saveState();
-        if (typeof syncToCloud === 'function') syncToCloud();
+        if (typeof cloudSubmitDealerRequest === 'function') {
+            cloudSubmitDealerRequest(newReq);
+        } else {
+            state.dealerRequests.push(newReq);
+            saveState();
+        }
 
         // Remember submitted phone locally
         if (!localSubmittedPhones.includes(wa10)) {
@@ -697,7 +702,9 @@
 
     function findDealerMerchant(inputVal) {
         if (!inputVal) return null;
-        loadState();
+        if (!state || !Array.isArray(state.merchants) || state.merchants.length === 0) {
+            if (typeof loadState === 'function') loadState();
+        }
         const cleanInput = inputVal.trim().toLowerCase();
         const digitsOnly = inputVal.replace(/\D/g, '');
         
@@ -772,8 +779,11 @@
             merchant.failedAttempts = 0;
             merchant.isLocked = false;
             merchant.lastLoginAt = Date.now();
-            saveState();
-            if (typeof syncToCloud === 'function') syncToCloud();
+            if (typeof cloudUpdateMerchantFields === 'function') {
+                cloudUpdateMerchantFields(merchant.id, { failedAttempts: 0, isLocked: false, lastLoginAt: merchant.lastLoginAt });
+            } else {
+                saveState();
+            }
 
             dealerMerchant = merchant;
             sessionStorage.setItem("bms_dealer_session", merchant.id);
@@ -791,8 +801,11 @@
             const remaining = 5 - merchant.failedAttempts;
 
             if (remaining > 0) {
-                saveState();
-                if (typeof syncToCloud === 'function') syncToCloud();
+                if (typeof cloudUpdateMerchantFields === 'function') {
+                    cloudUpdateMerchantFields(merchant.id, { failedAttempts: merchant.failedAttempts });
+                } else {
+                    saveState();
+                }
 
                 if (errEl) {
                     errEl.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> Incorrect PIN! <b>${remaining} attempt(s) remaining</b> before security lockout.`;
@@ -808,8 +821,11 @@
                 merchant.isLocked = true;
                 merchant.failedAttempts = 5;
                 merchant.lockedAt = Date.now();
-                saveState();
-                if (typeof syncToCloud === 'function') syncToCloud();
+                if (typeof cloudUpdateMerchantFields === 'function') {
+                    cloudUpdateMerchantFields(merchant.id, { isLocked: true, failedAttempts: 5, lockedAt: merchant.lockedAt });
+                } else {
+                    saveState();
+                }
 
                 if (errEl) {
                     errEl.innerHTML = `<i class="fa-solid fa-shield-halved"></i> <b>Account Locked!</b> 5 incorrect attempts made. Contact Admin to reset.`;
@@ -999,8 +1015,17 @@
                         state.merchants[idx].locationChangeRequested = false;
                     }
                 }
-                saveState();
-                if (typeof syncToCloud === 'function') syncToCloud();
+                if (typeof cloudUpdateMerchantFields === 'function') {
+                    cloudUpdateMerchantFields(dealerMerchant.id, {
+                        lat: lat,
+                        lng: lng,
+                        gpsLocked: true,
+                        gpsUnlocked: false,
+                        locationChangeRequested: false
+                    });
+                } else {
+                    saveState();
+                }
 
                 alert(`✅ Shop Location Successfully Locked!\n\nCoordinates: ${lat.toFixed(5)}, ${lng.toFixed(5)}\nYour shop is now permanently mapped and protected in our territory system.`);
                 openShopProfileModal();
@@ -1032,8 +1057,11 @@
                 state.merchants[idx].locationChangeRequested = true;
             }
         }
-        saveState();
-        if (typeof syncToCloud === 'function') syncToCloud();
+        if (typeof cloudUpdateMerchantFields === 'function') {
+            cloudUpdateMerchantFields(dealerMerchant.id, { locationChangeRequested: true });
+        } else {
+            saveState();
+        }
 
         const msg = `*📍 REQUEST FOR SHOP LOCATION UPDATE*\n\n` +
                     `*Firm Name:* ${firm}\n` +
@@ -1219,8 +1247,11 @@
         });
         localStorage.setItem("bms_dealer_cart", JSON.stringify(dealerCart));
         state.orders.splice(ordIndex, 1);
-        saveState();
-        if (typeof syncToCloud === 'function') syncToCloud();
+        if (typeof cloudRemoveOrderById === 'function') {
+            cloudRemoveOrderById(orderId);
+        } else {
+            saveState();
+        }
         
         closeModal('dealer-orders-modal');
         renderDealerCatalog();
@@ -1262,6 +1293,28 @@
         `).join('');
     }
 
+    function syncDealerMerchantFromSession() {
+        const urlParams = new URLSearchParams(window.location.search);
+        const qMerchId = urlParams.get('merchantId') || urlParams.get('id') || urlParams.get('m') || urlParams.get('uid') || urlParams.get('phone');
+        let resolved = null;
+        if (qMerchId) {
+            resolved = findDealerMerchant(qMerchId);
+            if (resolved) {
+                sessionStorage.setItem("bms_dealer_session", resolved.id);
+            }
+        }
+        if (!resolved) {
+            const activeMerchId = sessionStorage.getItem("bms_dealer_session");
+            if (activeMerchId && state && Array.isArray(state.merchants)) {
+                resolved = state.merchants.find(x => x && (x.id === activeMerchId || x.uid === activeMerchId)) || null;
+            }
+        }
+        if (resolved) {
+            dealerMerchant = resolved;
+        }
+        return dealerMerchant;
+    }
+
     function dealerInit() {
         loadState();
         
@@ -1274,23 +1327,7 @@
             }
         }
         
-        const urlParams = new URLSearchParams(window.location.search);
-        const qMerchId = urlParams.get('merchantId') || urlParams.get('id') || urlParams.get('m') || urlParams.get('uid') || urlParams.get('phone');
-        if (qMerchId) {
-            const m = findDealerMerchant(qMerchId);
-            if (m) {
-                dealerMerchant = m;
-                sessionStorage.setItem("bms_dealer_session", m.id);
-            }
-        }
-
-        if (!dealerMerchant) {
-            const activeMerchId = sessionStorage.getItem("bms_dealer_session");
-            if (activeMerchId && state.merchants) {
-                const m = state.merchants.find(x => x.id === activeMerchId);
-                if (m) dealerMerchant = m;
-            }
-        }
+        syncDealerMerchantFromSession();
 
         renderHeroSlider();
         renderHomeCategoryCards();
@@ -2375,9 +2412,17 @@ function renderDealerGradePills() {
         submitDealerOrder();
     }
 
-    function submitDealerOrder() {
+    async function submitDealerOrder() {
         const cartItems = Object.entries(dealerCart);
         if (cartItems.length === 0) { alert('Please add items to your cart first.'); return; }
+        if (!dealerMerchant) {
+            syncDealerMerchantFromSession();
+        }
+        if (!dealerMerchant) {
+            closeModal('cart-modal');
+            openModal('new-dealer-modal');
+            return;
+        }
 
         const remark = document.getElementById('dealer-remark').value;
         const dateStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric' });
@@ -2482,11 +2527,32 @@ function renderDealerGradePills() {
             status: "Pending",
             timeline: [{ status: "Pending", timestamp: Date.now() }]
         };
-        state.orders.push(newOrder);
-        saveState();
+        const submitBtn = document.getElementById('dealer-submit-btn');
+        const origBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Sending Order...';
+        }
+        try {
+            let cloudSaved = false;
+            if (typeof cloudSubmitOrder === 'function') {
+                cloudSaved = await cloudSubmitOrder(newOrder);
+            } else {
+                state.orders.push(newOrder);
+                saveState();
+                cloudSaved = true;
+            }
+            if (!cloudSaved) {
+                alert('⚠️ Order cloud server par send nathi thayo (Internet / Firebase connection check karo ane fari Send Order dabavo).');
+                return;
+            }
+        } finally {
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                if (origBtnHtml) submitBtn.innerHTML = origBtnHtml;
+            }
+        }
         lastSubmittedOrder = newOrder;
-
-        if (typeof syncToCloud === 'function') syncToCloud();
 
         document.querySelector('#dealer-receipt-modal h2').innerHTML = `<i class="fa-solid fa-circle-check" style="color:#16a34a;"></i> Order Placed Successfully`;
         const receiptBody = document.getElementById('receipt-modal-body');
@@ -3220,6 +3286,8 @@ window.exploreProductsFromCart = exploreProductsFromCart;
 window.addEventListener('bms_remote_sync', function() {
     console.log("Dealer Portal: Firebase bms_remote_sync received, refreshing views...");
     try {
+        if (typeof syncDealerMerchantFromSession === 'function') syncDealerMerchantFromSession();
+        if (typeof updateTopBarAuth === 'function') updateTopBarAuth();
         if (typeof normalizeCategoryName === 'function') {
             activeCategoryFilter = normalizeCategoryName(activeCategoryFilter);
         }

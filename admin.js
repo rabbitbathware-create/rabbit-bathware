@@ -257,8 +257,8 @@ function editMainCategory(oldName) {
         }
     });
 
-    saveState();
-    if (typeof syncToCloud === 'function') syncToCloud();
+    saveState(['categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta', 'products']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta', 'products']);
 
     renderCategoryManagerList();
     renderAdminCategoryTabs();
@@ -1228,7 +1228,7 @@ function saveQuickInward(e) {
     const newStock = oldStock + addQty;
     prod.stock = newStock;
 
-    saveState();
+    saveState(['products']);
     closeModal("quick-inward-modal");
     renderStockTable();
     renderDashboard();
@@ -1260,7 +1260,7 @@ function saveProductRates() {
     if (!isNaN(newPrice)) p.price = newPrice;
     if (!isNaN(newBillRate)) p.billRate = newBillRate;
     
-    saveState();
+    saveState(['products']);
     renderStockTable();
     closeModal('edit-rates-modal');
 }
@@ -1272,12 +1272,8 @@ function deleteProduct(id) {
         if (!state.deletedProductIds) state.deletedProductIds = [];
         if (!state.deletedProductIds.includes(id)) state.deletedProductIds.push(id);
         state.products = state.products.filter(x => x.id !== id);
-        saveState();
-        if (typeof syncToCloud === 'function') syncToCloud(true);
-        if (window.firebaseDB) {
-            window.firebaseDB.ref("bms_state/products").set(state.products);
-            window.firebaseDB.ref("bms_state/deletedProductIds").set(state.deletedProductIds);
-        }
+        saveState(['products', 'deletedProductIds']);
+        if (typeof syncToCloud === 'function') syncToCloud(true, ['products', 'deletedProductIds']);
         renderStockTable();
     }
 }
@@ -1735,8 +1731,8 @@ function handleNewProduct(e) {
                 imagesBase64: imagesArr || []
             });
         }
-        saveState();
-        if (typeof syncToCloud === 'function') syncToCloud();
+        saveState(['products']);
+        if (typeof syncToCloud === 'function') syncToCloud(true, ['products']);
         closeModal("add-stock-modal");
         document.getElementById("add-stock-form").reset();
         if (document.getElementById("edit-stock-id")) document.getElementById("edit-stock-id").value = "";
@@ -8698,7 +8694,11 @@ window.addEventListener('bms_remote_sync', function() {
         if (typeof renderMerchantsGrid === 'function') renderMerchantsGrid();
         if (typeof renderDealerRequests === 'function') renderDealerRequests();
         if (typeof renderOrdersList === 'function') renderOrdersList();
-        if (typeof renderProductsTable === 'function') renderProductsTable();
+        if (typeof renderStockTable === 'function') renderStockTable();
+        if (typeof renderOrderCatalog === 'function') renderOrderCatalog();
+        if (typeof renderCategoryManagerList === 'function') renderCategoryManagerList();
+        if (typeof renderAdminCategoryTabs === 'function') renderAdminCategoryTabs();
+        if (typeof populateStockModalCategories === 'function') populateStockModalCategories();
         if (typeof renderDashboard === 'function') renderDashboard();
         if (typeof renderLedgerTable === 'function') renderLedgerTable();
         if (typeof renderOffersAdmin === 'function') renderOffersAdmin();
