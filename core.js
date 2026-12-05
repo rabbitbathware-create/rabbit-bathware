@@ -453,6 +453,8 @@ let _hasLoadedFromIDB = false;
 let _awaitingInitialSync = false;
 let _pendingCloudSections = new Set();
 let _pendingAtomicOrders = new Map();
+let _pendingAtomicProducts = new Map();
+let _productFirebaseKeys = new Map();
 
 function getPortalRole() {
     if (typeof window === 'undefined') return 'dealer';
@@ -551,13 +553,19 @@ function normalizeLoadedState(targetState) {
     (targetState.categories || []).forEach(c => {
         if (!targetState.categoryMeta[c]) targetState.categoryMeta[c] = { isPublic: true };
     });
-    if (!Array.isArray(targetState.products)) targetState.products = [];
-    if (!Array.isArray(targetState.merchants)) targetState.merchants = [];
-    if (!Array.isArray(targetState.orders)) targetState.orders = [];
-    if (!Array.isArray(targetState.ledger)) targetState.ledger = [];
-    if (!Array.isArray(targetState.dealerRequests)) targetState.dealerRequests = [];
-    if (!Array.isArray(targetState.dealerActivities)) targetState.dealerActivities = [];
-    if (!Array.isArray(targetState.otpRequests)) targetState.otpRequests = [];
+    const toList = (val) => Array.isArray(val) ? val.filter(Boolean) : (val && typeof val === 'object' ? Object.values(val).filter(Boolean) : []);
+    targetState.products = toList(targetState.products);
+    targetState.merchants = toList(targetState.merchants);
+    targetState.orders = toList(targetState.orders);
+    targetState.ledger = toList(targetState.ledger);
+    targetState.dealerRequests = toList(targetState.dealerRequests);
+    targetState.dealerActivities = toList(targetState.dealerActivities);
+    targetState.otpRequests = toList(targetState.otpRequests);
+    if (targetState.offers !== undefined) targetState.offers = toList(targetState.offers);
+    if (targetState.deletedProductIds !== undefined) targetState.deletedProductIds = toList(targetState.deletedProductIds);
+    if (targetState.deletedMerchantIds !== undefined) targetState.deletedMerchantIds = toList(targetState.deletedMerchantIds);
+    if (targetState.deletedOrderIds !== undefined) targetState.deletedOrderIds = toList(targetState.deletedOrderIds);
+    if (targetState.deletedDealerRequestIds !== undefined) targetState.deletedDealerRequestIds = toList(targetState.deletedDealerRequestIds);
     if (!targetState.settings) targetState.settings = { ...DEFAULT_SETTINGS };
     if (!targetState.settings.masterAdminPwd) targetState.settings.masterAdminPwd = targetState.settings.adminPwd || "2628";
     if (!targetState.settings.adminPwd) targetState.settings.adminPwd = "2628";
@@ -601,6 +609,7 @@ function hydrateFromIDBOnBoot() {
                 sanitizeStaffData(idbState);
             }
             state = idbState;
+            window.state = state;
             _awaitingInitialSync = false;
             invalidatePerformanceCache();
             window.dispatchEvent(new CustomEvent('bms_remote_sync', { detail: state }));
@@ -852,6 +861,21 @@ function initFirebaseSync() {
                 const allDeletedOrders = Array.from(new Set([...remoteDeletedOrders, ...localDeletedOrders]));
                 remoteVal.deletedOrderIds = allDeletedOrders;
 
+                // Capture Firebase child keys for products (supports both array indices & prod-<id> keys)
+                if (remoteVal.products && typeof remoteVal.products === 'object') {
+                    Object.entries(remoteVal.products).forEach(([fbKey, pVal]) => {
+                        if (pVal && pVal.id) {
+                            _productFirebaseKeys.set(pVal.id, fbKey);
+                        }
+                    });
+                    if (!Array.isArray(remoteVal.products)) {
+                        remoteVal.products = Object.values(remoteVal.products).filter(Boolean);
+                    }
+                }
+                if (remoteVal.deletedProductIds && !Array.isArray(remoteVal.deletedProductIds) && typeof remoteVal.deletedProductIds === 'object') {
+                    remoteVal.deletedProductIds = Object.values(remoteVal.deletedProductIds).filter(Boolean);
+                }
+
                 // Strip any deleted items from remoteVal
                 if (Array.isArray(remoteVal.merchants)) {
                     remoteVal.merchants = remoteVal.merchants.filter(m => m && !allDeletedMerchants.includes(m.id));
@@ -872,6 +896,7 @@ function initFirebaseSync() {
                 // Only Admin / Master Admin with active offline edits in this session can merge additions back to cloud.
                 // Dealer & Staff Portals NEVER merge stale local products/merchants back onto Firebase.
                 let hasLocalAdditions = false;
+                let addedOrNewerLocalProducts = [];
                 if (!isReadOnlyCatalogRole && _localAdminWriteOccurred && state) {
                     if (Array.isArray(state.merchants) && state.merchants.length > 0) {
                         const remoteMerchants = Array.isArray(remoteVal.merchants) ? remoteVal.merchants : [];
@@ -890,10 +915,14 @@ function initFirebaseSync() {
                         const remoteProducts = Array.isArray(remoteVal.products) ? remoteVal.products : [];
                         const mergedProducts = [...remoteProducts];
                         state.products.forEach(lp => {
-                            if (!lp || allDeletedProducts.includes(lp.id)) return;
-                            if (!mergedProducts.some(rp => rp.id && rp.id === lp.id)) {
+                            if (!lp || !lp.id || allDeletedProducts.includes(lp.id)) return;
+                            const rIdx = mergedProducts.findIndex(rp => rp && rp.id === lp.id);
+                            if (rIdx === -1) {
                                 mergedProducts.push(lp);
-                                hasLocalAdditions = true;
+                                addedOrNewerLocalProducts.push(lp);
+                            } else if ((lp.updatedAt || 0) > (mergedProducts[rIdx].updatedAt || 0)) {
+                                mergedProducts[rIdx] = lp;
+                                addedOrNewerLocalProducts.push(lp);
                             }
                         });
                         remoteVal.products = mergedProducts;
@@ -941,6 +970,23 @@ function initFirebaseSync() {
                 }
 
                 normalizeLoadedState(remoteVal);
+                if (_pendingAtomicProducts.size > 0) {
+                    const remoteProdMap = new Map((remoteVal.products || []).filter(p => p && p.id).map(p => [p.id, p]));
+                    _pendingAtomicProducts.forEach((entry, pid) => {
+                        if (allDeletedProducts && allDeletedProducts.includes(pid)) {
+                            _pendingAtomicProducts.delete(pid);
+                            return;
+                        }
+                        const rp = remoteProdMap.get(pid);
+                        if (rp && (rp.updatedAt || 0) >= (entry.ts || 0)) {
+                            _pendingAtomicProducts.delete(pid);
+                        } else if (entry && entry.prod) {
+                            const idx = remoteVal.products.findIndex(x => x && x.id === pid);
+                            if (idx >= 0) remoteVal.products[idx] = entry.prod;
+                            else remoteVal.products.push(entry.prod);
+                        }
+                    });
+                }
                 if (_pendingAtomicOrders.size > 0) {
                     const remoteOrderIds = new Set((remoteVal.orders || []).map(o => o && o.id).filter(Boolean));
                     _pendingAtomicOrders.forEach((pendingOrd, ordId) => {
@@ -952,6 +998,7 @@ function initFirebaseSync() {
                     });
                 }
                 state = remoteVal;
+                window.state = state;
 
                 // Only Admin / Master Admin reconcile missing ledger entries
                 if (!isReadOnlyCatalogRole && typeof reconcileDispatchedOrdersToLedger === 'function') {
@@ -967,8 +1014,13 @@ function initFirebaseSync() {
                 saveStateToIDB(state);
                 invalidatePerformanceCache();
                 _isSyncingFromRemote = false;
-                
-                // Only Admin / Master Admin push reconciled additions back up
+
+                // Push any locally-added/newer products atomically by ID without overwriting full array
+                if (!isReadOnlyCatalogRole && typeof addedOrNewerLocalProducts !== 'undefined' && addedOrNewerLocalProducts.length > 0 && typeof cloudSaveProduct === 'function') {
+                    addedOrNewerLocalProducts.forEach(lp => cloudSaveProduct(lp));
+                }
+
+                // Only Admin / Master Admin push reconciled additions back up (excluding products monolith)
                 if (hasLocalAdditions && !isReadOnlyCatalogRole) {
                     console.log("Admin offline/reconciled updates merged with cloud state, syncing back...");
                     debouncedCloudPush();
@@ -1110,6 +1162,159 @@ function cloudUpdateMerchantFields(merchantId, patchObj) {
 }
 window.cloudUpdateMerchantFields = cloudUpdateMerchantFields;
 
+function showCloudSyncToast(msg, type = 'info') {
+    if (typeof document === 'undefined') return;
+    let el = document.getElementById('bms-cloud-toast');
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'bms-cloud-toast';
+        el.style = 'position:fixed; bottom:18px; right:18px; z-index:99999; padding:0.6rem 1rem; border-radius:8px; font-family:Outfit,sans-serif; font-size:0.82rem; font-weight:700; box-shadow:0 8px 24px rgba(0,0,0,0.22); transition:opacity 0.25s; display:flex; align-items:center; gap:7px;';
+        document.body.appendChild(el);
+    }
+    if (type === 'success') {
+        el.style.background = '#15803d'; el.style.color = '#fff';
+    } else if (type === 'error') {
+        el.style.background = '#dc2626'; el.style.color = '#fff';
+    } else {
+        el.style.background = '#0e254f'; el.style.color = '#fff';
+    }
+    el.innerHTML = msg;
+    el.style.opacity = '1';
+    el.style.display = 'flex';
+    clearTimeout(window._cloudToastTimer);
+    if (type !== 'loading') {
+        window._cloudToastTimer = setTimeout(() => {
+            el.style.opacity = '0';
+            setTimeout(() => { if (el) el.style.display = 'none'; }, 260);
+        }, 3000);
+    }
+}
+window.showCloudSyncToast = showCloudSyncToast;
+
+// Atomic Per-Product Cloud Helpers (Prevents multi-MB full-catalog overwrites & race losses)
+async function cloudSaveProduct(prod) {
+    if (!prod || !prod.id || isDealerPortal()) return false;
+    const role = getPortalRole();
+    if (role === 'admin' || role === 'master_admin') {
+        _localAdminWriteOccurred = true;
+    }
+
+    prod.updatedAt = Date.now();
+    const cleanProd = JSON.parse(JSON.stringify(prod));
+
+    if (!state.products) state.products = [];
+    const idx = state.products.findIndex(p => p && p.id === cleanProd.id);
+    if (idx >= 0) state.products[idx] = cleanProd;
+    else state.products.push(cleanProd);
+
+    if (Array.isArray(state.deletedProductIds)) {
+        state.deletedProductIds = state.deletedProductIds.filter(did => did !== cleanProd.id);
+    }
+    _pendingAtomicProducts.set(cleanProd.id, { prod: cleanProd, ts: cleanProd.updatedAt });
+    window.state = state;
+    saveStateToIDB(state);
+    invalidatePerformanceCache();
+
+    if (!_firebaseInitialized || !window.firebaseDB) {
+        if (typeof initFirebaseSync === 'function') initFirebaseSync();
+    }
+    if (!_firebaseInitialized || !window.firebaseDB) return false;
+
+    const fbKey = _productFirebaseKeys.get(cleanProd.id) || cleanProd.id;
+    _productFirebaseKeys.set(cleanProd.id, fbKey);
+
+    showCloudSyncToast('<i class="fa-solid fa-cloud-arrow-up fa-spin"></i> Saving product to Live Cloud...', 'loading');
+    try {
+        await window.firebaseDB.ref(`bms_state/products/${fbKey}`).set(cleanProd);
+        if (Array.isArray(state.deletedProductIds)) {
+            window.firebaseDB.ref("bms_state/deletedProductIds").set(JSON.parse(JSON.stringify(state.deletedProductIds))).catch(() => {});
+        }
+        showCloudSyncToast('<i class="fa-solid fa-circle-check"></i> Saved & Synced Live!', 'success');
+        return true;
+    } catch (err) {
+        console.error("Atomic product save error:", err);
+        showCloudSyncToast('<i class="fa-solid fa-triangle-exclamation"></i> Cloud sync failed — check internet!', 'error');
+        return false;
+    }
+}
+window.cloudSaveProduct = cloudSaveProduct;
+
+async function cloudPatchProduct(prodId, patchObj) {
+    if (!prodId || !patchObj || typeof patchObj !== 'object' || isDealerPortal()) return false;
+    const role = getPortalRole();
+    if (role === 'admin' || role === 'master_admin') {
+        _localAdminWriteOccurred = true;
+    }
+
+    const cleanPatch = JSON.parse(JSON.stringify({ ...patchObj, updatedAt: Date.now() }));
+    const p = (state.products || []).find(x => x && x.id === prodId);
+    if (p) {
+        Object.assign(p, cleanPatch);
+        _pendingAtomicProducts.set(prodId, { prod: JSON.parse(JSON.stringify(p)), ts: cleanPatch.updatedAt });
+    }
+    window.state = state;
+    saveStateToIDB(state);
+    invalidatePerformanceCache();
+
+    if (!_firebaseInitialized || !window.firebaseDB) {
+        if (typeof initFirebaseSync === 'function') initFirebaseSync();
+    }
+    if (!_firebaseInitialized || !window.firebaseDB) return false;
+
+    const fbKey = _productFirebaseKeys.get(prodId);
+    if (!fbKey) {
+        return p ? cloudSaveProduct(p) : false;
+    }
+    try {
+        await window.firebaseDB.ref(`bms_state/products/${fbKey}`).update(cleanPatch);
+        showCloudSyncToast('<i class="fa-solid fa-circle-check"></i> Updated Live!', 'success');
+        return true;
+    } catch (err) {
+        console.warn("Atomic product patch failed, trying full product save:", err);
+        return p ? cloudSaveProduct(p) : false;
+    }
+}
+window.cloudPatchProduct = cloudPatchProduct;
+
+async function cloudDeleteProduct(prodId) {
+    if (!prodId || isDealerPortal()) return false;
+    const role = getPortalRole();
+    if (role === 'admin' || role === 'master_admin') {
+        _localAdminWriteOccurred = true;
+    }
+
+    _pendingAtomicProducts.delete(prodId);
+    if (!state.deletedProductIds) state.deletedProductIds = [];
+    if (!state.deletedProductIds.includes(prodId)) state.deletedProductIds.push(prodId);
+    state.products = (state.products || []).filter(p => p && p.id !== prodId);
+    window.state = state;
+    saveStateToIDB(state);
+    invalidatePerformanceCache();
+
+    if (!_firebaseInitialized || !window.firebaseDB) {
+        if (typeof initFirebaseSync === 'function') initFirebaseSync();
+    }
+    if (!_firebaseInitialized || !window.firebaseDB) return false;
+
+    const fbKey = _productFirebaseKeys.get(prodId);
+    _productFirebaseKeys.delete(prodId);
+    try {
+        await window.firebaseDB.ref("bms_state/deletedProductIds").set(JSON.parse(JSON.stringify(state.deletedProductIds)));
+        if (fbKey) {
+            await window.firebaseDB.ref(`bms_state/products/${fbKey}`).remove();
+        }
+        if (fbKey !== prodId) {
+            window.firebaseDB.ref(`bms_state/products/${prodId}`).remove().catch(() => {});
+        }
+        showCloudSyncToast('<i class="fa-solid fa-trash-can"></i> Product Deleted Live!', 'success');
+        return true;
+    } catch (err) {
+        console.warn("Atomic product delete error:", err);
+        return false;
+    }
+}
+window.cloudDeleteProduct = cloudDeleteProduct;
+
 function cloudRecordActivity(entry) {
     if (!entry || !entry.id) return Promise.resolve(false);
     saveStateToIDB(state);
@@ -1181,11 +1386,11 @@ function pushSectionsToFirebase(sectionsArr = []) {
             return;
         }
 
-        // General Admin save without explicit section list: push child sections individually
-        // while keeping orders & dealerRequests atomic-safe against simultaneous dealer submissions
+        // General Admin save without explicit section list: push non-product sections safely
+        // ('products' is NEVER blindly overwritten by unrelated saves — products use atomic cloudSaveProduct/cloudPatchProduct)
         const childKeys = [
             'categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta',
-            'products', 'merchants', 'ledger', 'offers', 'settings',
+            'merchants', 'ledger', 'offers', 'settings',
             'homeBanners', 'homeCategoryCards', 'dealerActivities', 'otpRequests',
             'deletedProductIds', 'deletedMerchantIds', 'deletedOrderIds', 'deletedDealerRequestIds'
         ];
@@ -1294,6 +1499,7 @@ function loadState() {
     }
     invalidatePerformanceCache();
 
+    window.state = state;
     // Hydrate full 7.92MB+ cached state from IndexedDB (~20ms) and connect live Firebase listener
     hydrateFromIDBOnBoot();
     initFirebaseSync();
@@ -1345,6 +1551,7 @@ function saveState(sections = []) {
     if (role === 'admin' || role === 'master_admin') {
         _localAdminWriteOccurred = true;
     }
+    window.state = state;
 
     // Store full state (including all photos) in IndexedDB cleanly without 5MB cap
     saveStateToIDB(state);
@@ -1367,26 +1574,29 @@ function saveState(sections = []) {
 
 function migrateProductCategories() {
     if (isDealerPortal()) return;
-    let modified = false;
     (state.products || []).forEach(p => {
+        if (!p) return;
+        let changed = false;
         if (p.category === 'Steel Sink') {
             p.category = 'Kitchen Sinks';
             p.subcategory = 'Stainless Steel Sink';
             p.subCategory = 'Stainless Steel Sink';
-            modified = true;
+            changed = true;
         } else if (p.category === 'Handmade Sink') {
             p.category = 'Kitchen Sinks';
             p.subcategory = 'Handmade 304 Sink';
             p.subCategory = 'Handmade 304 Sink';
-            modified = true;
+            changed = true;
         } else if (p.category === 'Quartz Sink') {
             p.category = 'Kitchen Sinks';
             p.subcategory = 'Quartz Granite Sink';
             p.subCategory = 'Quartz Granite Sink';
-            modified = true;
+            changed = true;
+        }
+        if (changed && p.id && typeof cloudPatchProduct === 'function') {
+            cloudPatchProduct(p.id, { category: p.category, subcategory: p.subcategory, subCategory: p.subCategory });
         }
     });
-    if (modified) saveState(['products']);
 }
 
 // Quality Grade definitions

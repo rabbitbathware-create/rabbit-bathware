@@ -13,7 +13,7 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
     
     <!-- BMS Core Shared State & Specifications Engine -->
-    <script src="core.js?v=5.0.0"></script>
+    <script src="core.js?v=5.0.2"></script>
 
     <style>
         :root {
@@ -1137,13 +1137,49 @@
         }
 
         function syncCatalogTreesToState() {
-            if (!window.state || typeof window.state !== 'object') window.state = {};
-            if (catalogCategoryOrder.length > 0) window.state.categories = catalogCategoryOrder;
-            if (Object.keys(catalogCategoryTree).length > 0) window.state.categoryTree = catalogCategoryTree;
-            if (Object.keys(catalogSubSubCategoryTree).length > 0) window.state.subSubCategoryTree = catalogSubSubCategoryTree;
+            const targetState = (typeof state !== 'undefined' && state && typeof state === 'object') ? state : (window.state || {});
+            if (catalogCategoryOrder.length > 0) targetState.categories = catalogCategoryOrder;
+            if (Object.keys(catalogCategoryTree).length > 0) targetState.categoryTree = catalogCategoryTree;
+            if (Object.keys(catalogSubSubCategoryTree).length > 0) targetState.subSubCategoryTree = catalogSubSubCategoryTree;
+            window.state = targetState;
         }
 
-        // Load Products with instant IndexedDB cache & live Firebase sync
+        // Load Products with instant IndexedDB cache & REALTIME Firebase sync
+        let _catalogFirebaseListenersAttached = false;
+        let _catalogDeletedIds = new Set();
+
+        function applyCatalogFirebaseProducts(rawVal, rawDeleted) {
+            if (rawDeleted) {
+                const dList = Array.isArray(rawDeleted) ? rawDeleted : (typeof rawDeleted === 'object' ? Object.values(rawDeleted) : []);
+                _catalogDeletedIds = new Set(dList.filter(Boolean));
+            }
+            if (!rawVal) return;
+            const list = (Array.isArray(rawVal) ? rawVal.filter(Boolean) : Object.values(rawVal).filter(Boolean))
+                .filter(p => p && (!_catalogDeletedIds.has(p.id)));
+            if (list.length === 0) return;
+
+            syncCatalogTreesToState();
+            if (typeof state !== 'undefined' && state) state.products = list;
+            window.state = window.state || {};
+            window.state.products = list;
+
+            processRawProducts(list, catalogCategoryOrder);
+            if (typeof loadStateFromIDB === 'function' && typeof saveStateToIDB === 'function') {
+                loadStateFromIDB().then(idbState => {
+                    const base = (idbState && typeof idbState === 'object') ? idbState : (window.state || {});
+                    base.products = list;
+                    if (catalogCategoryOrder.length > 0) base.categories = catalogCategoryOrder;
+                    if (Object.keys(catalogCategoryTree).length > 0) base.categoryTree = catalogCategoryTree;
+                    if (Object.keys(catalogSubSubCategoryTree).length > 0) base.subSubCategoryTree = catalogSubSubCategoryTree;
+                    saveStateToIDB(base);
+                }).catch(() => {});
+            }
+            if (catalogMode === 'print' && !window._catalogAutoPrinted) {
+                window._catalogAutoPrinted = true;
+                setTimeout(() => printCatalogPdf(), 350);
+            }
+        }
+
         function loadCatalogData() {
             // 1. Instant local render from IndexedDB / core.js state / DEFAULT_PRODUCTS
             const initialList = (window.state && Array.isArray(window.state.products) && window.state.products.length > 0)
@@ -1157,6 +1193,7 @@
             if (typeof loadStateFromIDB === 'function') {
                 loadStateFromIDB().then(idbState => {
                     if (idbState && Array.isArray(idbState.products) && idbState.products.length > 0) {
+                        if (typeof state !== 'undefined') state = idbState;
                         window.state = idbState;
                         if (Array.isArray(idbState.categories)) catalogCategoryOrder = idbState.categories;
                         if (idbState.categoryTree) catalogCategoryTree = idbState.categoryTree;
@@ -1167,42 +1204,64 @@
                 }).catch(() => {});
             }
 
-            // 2. Realtime fetch from Firebase bms_state trees & products
+            // 2. Realtime live listeners on Firebase bms_state trees & products
+            if (_catalogFirebaseListenersAttached) return;
+            _catalogFirebaseListenersAttached = true;
             try {
                 const targetDb = window.firebaseDB || db;
-                Promise.all([
-                    targetDb.ref('bms_state/categories').once('value').catch(() => null),
-                    targetDb.ref('bms_state/categoryTree').once('value').catch(() => null),
-                    targetDb.ref('bms_state/subSubCategoryTree').once('value').catch(() => null),
-                    targetDb.ref('bms_state/products').once('value').catch(() => null)
-                ]).then(([catSnap, treeSnap, sscSnap, prodSnap]) => {
-                    const catsVal = catSnap ? catSnap.val() : null;
-                    if (Array.isArray(catsVal) && catsVal.length > 0) catalogCategoryOrder = catsVal.filter(Boolean);
-                    const treeVal = treeSnap ? treeSnap.val() : null;
-                    if (treeVal && typeof treeVal === 'object') catalogCategoryTree = treeVal;
-                    const sscVal = sscSnap ? sscSnap.val() : null;
-                    if (sscVal && typeof sscVal === 'object') catalogSubSubCategoryTree = sscVal;
-                    syncCatalogTreesToState();
+                let latestRawProducts = null;
+                let latestDeleted = null;
 
-                    const val = prodSnap ? prodSnap.val() : null;
-                    if (val) {
-                        const list = Array.isArray(val) ? val.filter(Boolean) : Object.values(val);
-                        if (list.length > 0) {
-                            processRawProducts(list, catalogCategoryOrder);
-                            if (catalogMode === 'print') {
-                                setTimeout(() => printCatalogPdf(), 350);
-                            }
-                            return;
+                targetDb.ref('bms_state/categories').on('value', catSnap => {
+                    const catsVal = catSnap ? catSnap.val() : null;
+                    if (Array.isArray(catsVal) && catsVal.length > 0) {
+                        catalogCategoryOrder = catsVal.filter(Boolean);
+                        syncCatalogTreesToState();
+                        if (allProducts.length > 0) {
+                            renderCategoryPills();
+                            renderCatalogSubCategoryPills();
+                            renderCatalogSubSubCategoryPills();
+                            renderCatalogProducts();
                         }
                     }
-                    if (allProducts.length > 0) {
-                        renderCategoryPills();
-                        renderCatalogSubCategoryPills();
-                        renderCatalogSubSubCategoryPills();
-                        renderCatalogProducts();
+                });
+
+                targetDb.ref('bms_state/categoryTree').on('value', treeSnap => {
+                    const treeVal = treeSnap ? treeSnap.val() : null;
+                    if (treeVal && typeof treeVal === 'object') {
+                        catalogCategoryTree = treeVal;
+                        syncCatalogTreesToState();
+                        if (allProducts.length > 0) {
+                            renderCatalogSubCategoryPills();
+                            renderCatalogProducts();
+                        }
                     }
-                }).catch(err => {
-                    console.warn("Firebase sync note:", err);
+                });
+
+                targetDb.ref('bms_state/subSubCategoryTree').on('value', sscSnap => {
+                    const sscVal = sscSnap ? sscSnap.val() : null;
+                    if (sscVal && typeof sscVal === 'object') {
+                        catalogSubSubCategoryTree = sscVal;
+                        syncCatalogTreesToState();
+                        if (allProducts.length > 0) {
+                            renderCatalogSubSubCategoryPills();
+                            renderCatalogProducts();
+                        }
+                    }
+                });
+
+                targetDb.ref('bms_state/deletedProductIds').on('value', delSnap => {
+                    latestDeleted = delSnap ? delSnap.val() : null;
+                    if (latestRawProducts) applyCatalogFirebaseProducts(latestRawProducts, latestDeleted);
+                });
+
+                targetDb.ref('bms_state/products').on('value', prodSnap => {
+                    latestRawProducts = prodSnap ? prodSnap.val() : null;
+                    if (latestRawProducts) {
+                        applyCatalogFirebaseProducts(latestRawProducts, latestDeleted);
+                    }
+                }, err => {
+                    console.warn("Firebase catalog sync note:", err);
                     if (allProducts.length === 0 && initialList.length > 0) {
                         processRawProducts(initialList);
                     }

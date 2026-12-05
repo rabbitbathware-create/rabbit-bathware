@@ -249,16 +249,21 @@ function editMainCategory(oldName) {
     state.categories = (state.categories || []).map(c => c === oldName ? cleanNew : c);
 
     let count = 0;
+    const renamedProds = [];
     (state.products || []).forEach(p => {
         if (!p) return;
         if (p.category === oldName) {
             p.category = cleanNew;
             count++;
+            renamedProds.push(p);
         }
     });
 
-    saveState(['categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta', 'products']);
-    if (typeof syncToCloud === 'function') syncToCloud(true, ['categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta', 'products']);
+    saveState(['categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta']);
+    if (typeof cloudPatchProduct === 'function') {
+        renamedProds.forEach(p => { if (p.id) cloudPatchProduct(p.id, { category: cleanNew }); });
+    }
 
     renderCategoryManagerList();
     renderAdminCategoryTabs();
@@ -284,17 +289,22 @@ function editSubCategory(mainCat, oldSubName) {
     state.categoryTree = tree;
 
     let count = 0;
+    const renamedSubProds = [];
     (state.products || []).forEach(p => {
         if (!p) return;
         if (p.category === mainCat && (p.subcategory === oldSubName || p.subCategory === oldSubName)) {
             p.subcategory = cleanNewSub;
             p.subCategory = cleanNewSub;
             count++;
+            renamedSubProds.push(p);
         }
     });
 
-    saveState();
-    if (typeof syncToCloud === 'function') syncToCloud();
+    saveState(['categoryTree']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['categoryTree']);
+    if (typeof cloudPatchProduct === 'function') {
+        renamedSubProds.forEach(p => { if (p.id) cloudPatchProduct(p.id, { subcategory: cleanNewSub, subCategory: cleanNewSub }); });
+    }
 
     renderCategoryManagerList();
     renderStockTable();
@@ -1148,7 +1158,11 @@ function editStockQty(id) {
     const v = prompt(`New stock qty for "${p.model}":`, p.stock);
     if (v !== null && !isNaN(parseInt(v))) {
         p.stock = Math.max(0, parseInt(v));
-        saveState();
+        if (typeof cloudPatchProduct === 'function') {
+            cloudPatchProduct(p.id, { stock: p.stock });
+        } else {
+            saveState(['products']);
+        }
         renderStockTable();
     }
 }
@@ -1228,7 +1242,11 @@ function saveQuickInward(e) {
     const newStock = oldStock + addQty;
     prod.stock = newStock;
 
-    saveState(['products']);
+    if (typeof cloudPatchProduct === 'function') {
+        cloudPatchProduct(prod.id, { stock: newStock });
+    } else {
+        saveState(['products']);
+    }
     closeModal("quick-inward-modal");
     renderStockTable();
     renderDashboard();
@@ -1260,7 +1278,11 @@ function saveProductRates() {
     if (!isNaN(newPrice)) p.price = newPrice;
     if (!isNaN(newBillRate)) p.billRate = newBillRate;
     
-    saveState(['products']);
+    if (typeof cloudPatchProduct === 'function') {
+        cloudPatchProduct(p.id, { price: p.price, billRate: p.billRate });
+    } else {
+        saveState(['products']);
+    }
     renderStockTable();
     closeModal('edit-rates-modal');
 }
@@ -1269,11 +1291,15 @@ function deleteProduct(id) {
     const p = state.products.find(x => x.id === id);
     if (!p) return;
     if (confirm(`Delete product "${p.model}"?`)) {
-        if (!state.deletedProductIds) state.deletedProductIds = [];
-        if (!state.deletedProductIds.includes(id)) state.deletedProductIds.push(id);
-        state.products = state.products.filter(x => x.id !== id);
-        saveState(['products', 'deletedProductIds']);
-        if (typeof syncToCloud === 'function') syncToCloud(true, ['products', 'deletedProductIds']);
+        if (typeof cloudDeleteProduct === 'function') {
+            cloudDeleteProduct(id);
+        } else {
+            if (!state.deletedProductIds) state.deletedProductIds = [];
+            if (!state.deletedProductIds.includes(id)) state.deletedProductIds.push(id);
+            state.products = state.products.filter(x => x.id !== id);
+            saveState(['products', 'deletedProductIds']);
+            if (typeof syncToCloud === 'function') syncToCloud(true, ['products', 'deletedProductIds']);
+        }
         renderStockTable();
     }
 }
@@ -1654,92 +1680,123 @@ function handleNewProduct(e) {
         }
     });
 
-    const saveProd = (imagesArr) => {
-        const editId = document.getElementById("edit-stock-id") ? document.getElementById("edit-stock-id").value : "";
-        if (editId) {
-            const p = state.products.find(x => x.id === editId);
-            if (p) {
-                p.model = document.getElementById("stock-model").value;
-                p.category = document.getElementById("stock-category").value;
-                p.subcategory = subCatVal;
-                p.subCategory = subCatVal;
-                p.subSubCategory = subSubCatVal;
-                p.bowlType = subSubCatVal;
-                p.finishType = finishTypeVal;
-                p.availabilityMode = availabilityModeVal;
-                p.asPerOrder = (availabilityModeVal === 'order');
-                p.grade = gradeVal;
-                p.material = materialVal;
-                p.colour = document.getElementById("stock-colour").value;
-                p.stock = parseInt(document.getElementById("stock-qty").value) || 0;
-                                const pPriceInput = document.getElementById("stock-price");
-                const parsedPrice = pPriceInput ? parseFloat(pPriceInput.value) : 0;
-                if (!isNaN(parsedPrice) && parsedPrice > 0) {
-                    p.price = parsedPrice;
-                } else if (!p.price || p.price <= 0) {
-                    p.price = parseFloat(document.getElementById("stock-bill-rate").value) || 0;
+    const saveProd = async (imagesArr) => {
+        const submitBtn = document.querySelector('#add-stock-form button[type="submit"]');
+        const origBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Cloud પર સેવ થાય છે...';
+        }
+        try {
+            const editId = document.getElementById("edit-stock-id") ? document.getElementById("edit-stock-id").value : "";
+            let targetProd = null;
+            if (editId) {
+                const p = state.products.find(x => x.id === editId);
+                if (p) {
+                    p.model = document.getElementById("stock-model").value;
+                    p.category = document.getElementById("stock-category").value;
+                    p.subcategory = subCatVal;
+                    p.subCategory = subCatVal;
+                    p.subSubCategory = subSubCatVal;
+                    p.bowlType = subSubCatVal;
+                    p.finishType = finishTypeVal;
+                    p.availabilityMode = availabilityModeVal;
+                    p.asPerOrder = (availabilityModeVal === 'order');
+                    p.grade = gradeVal;
+                    p.material = materialVal;
+                    p.colour = document.getElementById("stock-colour").value;
+                    p.stock = parseInt(document.getElementById("stock-qty").value) || 0;
+                    const pPriceInput = document.getElementById("stock-price");
+                    const parsedPrice = pPriceInput ? parseFloat(pPriceInput.value) : 0;
+                    if (!isNaN(parsedPrice) && parsedPrice > 0) {
+                        p.price = parsedPrice;
+                    } else if (!p.price || p.price <= 0) {
+                        p.price = parseFloat(document.getElementById("stock-bill-rate").value) || 0;
+                    }
+                    p.billRate = parseFloat(document.getElementById("stock-bill-rate").value) || 0;
+                    p.weight = parseFloat(document.getElementById("stock-weight") ? document.getElementById("stock-weight").value : 0) || 15;
+                    p.packagingType = pkgType;
+                    p.boxQty = boxQtyVal;
+                    p.boxPrice = boxPriceVal;
+                    p.boxBillRate = boxBillRateVal;
+                    p.hasVariants = variantsListVal.length > 0;
+                    p.variantLabel = variantsListVal.length > 0 ? (variantLabelVal || 'Select Option') : '';
+                    p.variants = variantsListVal;
+                    p.displayOrder = displayOrderVal;
+                    p.isHot = isHotVal;
+                    p.specs = specsObj;
+                    if (imagesArr && imagesArr.length > 0) {
+                        p.imageBase64 = imagesArr[0];
+                        p.imagesBase64 = imagesArr;
+                    }
+                    targetProd = p;
                 }
-                p.billRate = parseFloat(document.getElementById("stock-bill-rate").value) || 0;
-                p.weight = parseFloat(document.getElementById("stock-weight") ? document.getElementById("stock-weight").value : 0) || 15;
-                p.packagingType = pkgType;
-                p.boxQty = boxQtyVal;
-                p.boxPrice = boxPriceVal;
-                p.boxBillRate = boxBillRateVal;
-                p.hasVariants = variantsListVal.length > 0;
-                p.variantLabel = variantsListVal.length > 0 ? (variantLabelVal || 'Select Option') : '';
-                p.variants = variantsListVal;
-                p.displayOrder = displayOrderVal;
-                p.isHot = isHotVal;
-                p.specs = specsObj;
-                if (imagesArr && imagesArr.length > 0) {
-                    p.imageBase64 = imagesArr[0];
-                    p.imagesBase64 = imagesArr;
+            } else {
+                targetProd = {
+                    id: "prod-" + Date.now() + "-" + Math.floor(Math.random() * 1000),
+                    model: document.getElementById("stock-model").value,
+                    category: document.getElementById("stock-category").value,
+                    subcategory: subCatVal,
+                    subCategory: subCatVal,
+                    subSubCategory: subSubCatVal,
+                    bowlType: subSubCatVal,
+                    finishType: finishTypeVal,
+                    availabilityMode: availabilityModeVal,
+                    asPerOrder: (availabilityModeVal === 'order'),
+                    grade: gradeVal,
+                    material: materialVal,
+                    colour: document.getElementById("stock-colour").value,
+                    stock: parseInt(document.getElementById("stock-qty").value) || 0,
+                    price: (document.getElementById("stock-price") && parseFloat(document.getElementById("stock-price").value) > 0) ? 
+                        parseFloat(document.getElementById("stock-price").value) : 
+                        (parseFloat(document.getElementById("stock-bill-rate").value) || 0),
+                    billRate: parseFloat(document.getElementById("stock-bill-rate").value) || 0,
+                    weight: parseFloat(document.getElementById("stock-weight") ? document.getElementById("stock-weight").value : 0) || 15,
+                    packagingType: pkgType,
+                    boxQty: boxQtyVal,
+                    boxPrice: boxPriceVal,
+                    boxBillRate: boxBillRateVal,
+                    hasVariants: variantsListVal.length > 0,
+                    variantLabel: variantsListVal.length > 0 ? (variantLabelVal || 'Select Option') : '',
+                    variants: variantsListVal,
+                    displayOrder: displayOrderVal,
+                    isHot: isHotVal,
+                    specs: specsObj,
+                    imageBase64: (imagesArr && imagesArr.length > 0) ? imagesArr[0] : null,
+                    imagesBase64: imagesArr || []
+                };
+            }
+
+            if (targetProd) {
+                if (typeof cloudSaveProduct === 'function') {
+                    const cloudOk = await cloudSaveProduct(targetProd);
+                    if (!cloudOk) {
+                        alert("⚠️ પ્રોડક્ટ Live Cloud (Firebase) પર સેવ ન થઈ શકી!\nકૃપા કરીને તમારું ઇન્ટરનેટ કનેક્શન ચેક કરો અને ફરી Save બટન દબાવો.");
+                        return;
+                    }
+                } else {
+                    if (!editId) state.products.push(targetProd);
+                    saveState(['products']);
                 }
             }
-        } else {
-            state.products.push({
-                id: "prod-" + Date.now(),
-                model: document.getElementById("stock-model").value,
-                category: document.getElementById("stock-category").value,
-                subcategory: subCatVal,
-                subCategory: subCatVal,
-                subSubCategory: subSubCatVal,
-                bowlType: subSubCatVal,
-                finishType: finishTypeVal,
-                availabilityMode: availabilityModeVal,
-                asPerOrder: (availabilityModeVal === 'order'),
-                grade: gradeVal,
-                material: materialVal,
-                colour: document.getElementById("stock-colour").value,
-                stock: parseInt(document.getElementById("stock-qty").value) || 0,
-                                price: (document.getElementById("stock-price") && parseFloat(document.getElementById("stock-price").value) > 0) ? 
-                    parseFloat(document.getElementById("stock-price").value) : 
-                    (parseFloat(document.getElementById("stock-bill-rate").value) || 0),
-                billRate: parseFloat(document.getElementById("stock-bill-rate").value) || 0,
-                weight: parseFloat(document.getElementById("stock-weight") ? document.getElementById("stock-weight").value : 0) || 15,
-                packagingType: pkgType,
-                boxQty: boxQtyVal,
-                boxPrice: boxPriceVal,
-                boxBillRate: boxBillRateVal,
-                hasVariants: variantsListVal.length > 0,
-                variantLabel: variantsListVal.length > 0 ? (variantLabelVal || 'Select Option') : '',
-                variants: variantsListVal,
-                displayOrder: displayOrderVal,
-                isHot: isHotVal,
-                specs: specsObj,
-                imageBase64: (imagesArr && imagesArr.length > 0) ? imagesArr[0] : null,
-                imagesBase64: imagesArr || []
-            });
+            window._pendingProductImages = [];
+            closeModal("add-stock-modal");
+            document.getElementById("add-stock-form").reset();
+            if (document.getElementById("edit-stock-id")) document.getElementById("edit-stock-id").value = "";
+            renderStockTable();
+            if (typeof renderOrderCatalog === 'function') renderOrderCatalog();
+        } finally {
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                if (origBtnHtml) submitBtn.innerHTML = origBtnHtml;
+            }
         }
-        saveState(['products']);
-        if (typeof syncToCloud === 'function') syncToCloud(true, ['products']);
-        closeModal("add-stock-modal");
-        document.getElementById("add-stock-form").reset();
-        if (document.getElementById("edit-stock-id")) document.getElementById("edit-stock-id").value = "";
-        renderStockTable();
     };
 
-    if (window._pendingProductImages && window._pendingProductImages.length > 0) { saveProd(window._pendingProductImages); window._pendingProductImages = []; return; } else if (fileInput && fileInput.files && fileInput.files.length > 0) {
+    if (window._pendingProductImages && window._pendingProductImages.length > 0) {
+        saveProd([...window._pendingProductImages]);
+        return;
+    } else if (fileInput && fileInput.files && fileInput.files.length > 0) {
         const files = Array.from(fileInput.files).slice(0, 8);
         const loadedImages = [];
         
@@ -8438,8 +8495,8 @@ async function handleMediaPhotosAdded(input) {
         });
         p.imageBase64 = p.imagesBase64[0] || null;
 
-        saveState();
-        if (typeof syncToCloud === 'function') syncToCloud();
+        if (typeof cloudSaveProduct === 'function') cloudSaveProduct(p);
+        else saveState(['products']);
         renderProductMediaModalContent();
         if (typeof renderStockTable === 'function') renderStockTable();
     });
@@ -8475,8 +8532,8 @@ async function handleMediaPhotoReplaced(input) {
             if (targetIdx === 0) {
                 p.imageBase64 = results[0];
             }
-            saveState();
-            if (typeof syncToCloud === 'function') syncToCloud();
+            if (typeof cloudSaveProduct === 'function') cloudSaveProduct(p);
+            else saveState(['products']);
             renderProductMediaModalContent();
             if (typeof renderStockTable === 'function') renderStockTable();
         });
@@ -8500,8 +8557,8 @@ function openPhotoCropModalForExisting(prodId, photoIndex) {
         if (photoIndex === 0) {
             p.imageBase64 = newPhoto;
         }
-        saveState();
-        if (typeof syncToCloud === 'function') syncToCloud();
+        if (typeof cloudSaveProduct === 'function') cloudSaveProduct(p);
+        else saveState(['products']);
         renderProductMediaModalContent();
         if (typeof renderStockTable === 'function') renderStockTable();
     });
@@ -8516,8 +8573,8 @@ function removeProductMediaPhoto(prodId, index) {
     p.imagesBase64.splice(index, 1);
     p.imageBase64 = p.imagesBase64.length > 0 ? p.imagesBase64[0] : null;
 
-    saveState();
-    if (typeof syncToCloud === 'function') syncToCloud();
+    if (typeof cloudSaveProduct === 'function') cloudSaveProduct(p);
+    else saveState(['products']);
     renderProductMediaModalContent();
     if (typeof renderStockTable === 'function') renderStockTable();
 }
@@ -8531,8 +8588,8 @@ function setProductCoverPhoto(prodId, index) {
     p.imagesBase64.unshift(chosen);
     p.imageBase64 = p.imagesBase64[0];
 
-    saveState();
-    if (typeof syncToCloud === 'function') syncToCloud();
+    if (typeof cloudSaveProduct === 'function') cloudSaveProduct(p);
+    else saveState(['products']);
     renderProductMediaModalContent();
     if (typeof renderStockTable === 'function') renderStockTable();
 }
@@ -8547,8 +8604,8 @@ function clearAllMediaPhotos(prodId) {
     p.imagesBase64 = [];
     p.imageBase64 = null;
 
-    saveState();
-    if (typeof syncToCloud === 'function') syncToCloud();
+    if (typeof cloudSaveProduct === 'function') cloudSaveProduct(p);
+    else saveState(['products']);
     renderProductMediaModalContent();
     if (typeof renderStockTable === 'function') renderStockTable();
 }
@@ -8570,8 +8627,8 @@ function handleMediaVideoUploaded(input) {
     reader.onload = function(e) {
         p.videoBase64 = e.target.result;
         p.videoUrl = "";
-        saveState();
-        if (typeof syncToCloud === 'function') syncToCloud();
+        if (typeof cloudSaveProduct === 'function') cloudSaveProduct(p);
+        else saveState(['products']);
         renderProductMediaModalContent();
         if (typeof renderStockTable === 'function') renderStockTable();
         alert("Product video uploaded successfully!");
@@ -8593,8 +8650,8 @@ function saveMediaVideoUrl() {
 
     p.videoUrl = val;
     p.videoBase64 = "";
-    saveState();
-    if (typeof syncToCloud === 'function') syncToCloud();
+    if (typeof cloudSaveProduct === 'function') cloudSaveProduct(p);
+    else saveState(['products']);
     if (urlInput) urlInput.value = "";
     renderProductMediaModalContent();
     if (typeof renderStockTable === 'function') renderStockTable();
@@ -8610,8 +8667,8 @@ function removeProductVideo(prodId) {
 
     p.videoUrl = "";
     p.videoBase64 = "";
-    saveState();
-    if (typeof syncToCloud === 'function') syncToCloud();
+    if (typeof cloudSaveProduct === 'function') cloudSaveProduct(p);
+    else saveState(['products']);
     renderProductMediaModalContent();
     if (typeof renderStockTable === 'function') renderStockTable();
     alert("Product video deleted.");
