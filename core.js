@@ -4868,6 +4868,11 @@ function injectBmsDarkThemeCSS() {
             color: #fbbf24 !important;
             border-color: #fbbf24 !important;
         }
+        html[data-theme="dark"] .bms-theme-toggle-btn.bms-icon-only {
+            background-color: transparent !important;
+            border-color: transparent !important;
+            color: #fbbf24 !important;
+        }
     `;
     (document.head || document.documentElement).appendChild(styleEl);
 }
