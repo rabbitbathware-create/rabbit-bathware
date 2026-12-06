@@ -2152,7 +2152,13 @@ const isStaff = document.title.includes('Staff') || window.location.pathname.inc
 
     merchantsToRender.forEach(m => {
         const overrides = Object.keys(m.specialRates || {}).length;
-        const discText = (m.globalDiscount !== undefined && m.globalDiscount > 0) ? `+${m.globalDiscount}%` : `${m.globalDiscount || 0}%`;
+        const catRuleCnt = Object.keys(m.categoryDiscounts || {}).filter(k => m.categoryDiscounts[k] !== '' && m.categoryDiscounts[k] !== null && !isNaN(parseFloat(m.categoryDiscounts[k]))).length;
+        const subRuleCnt = Object.keys(m.subCategoryDiscounts || {}).filter(k => m.subCategoryDiscounts[k] !== '' && m.subCategoryDiscounts[k] !== null && !isNaN(parseFloat(m.subCategoryDiscounts[k]))).length;
+        const baseDisc = (m.globalDiscount !== undefined && m.globalDiscount > 0) ? `+${m.globalDiscount}%` : `${m.globalDiscount || 0}%`;
+        const ruleParts = [];
+        if (catRuleCnt > 0) ruleParts.push(`${catRuleCnt} Cat`);
+        if (subRuleCnt > 0) ruleParts.push(`${subRuleCnt} Sub`);
+        const discText = ruleParts.length > 0 ? `${baseDisc} <small style="color:#2563eb;">(${ruleParts.join(', ')})</small>` : baseDisc;
         const pinDisplay = m.pin ? `****** (${m.pin})` : 'No PIN Set';
         const perf = typeof getMerchantPerformance === 'function' ? getMerchantPerformance(m) : null;
         const creditDays = perf ? perf.allowedCreditDays : (m.creditDays || 30);
@@ -2404,6 +2410,8 @@ function handleNewMerchant(e) {
         creditDays: creditDays,
         allowedGrades: allowedGrades,
         globalDiscount: parseFloat(document.getElementById("merchant-discount").value) || 0,
+        categoryDiscounts: {},
+        subCategoryDiscounts: {},
         specialRates: {},
         allowOffers: document.getElementById("merchant-allow-offers") ? document.getElementById("merchant-allow-offers").checked : false,
         billPercentage: parseFloat(document.getElementById("merchant-bill-pct")?.value) || 50
@@ -2482,10 +2490,131 @@ const isStaff = document.title.includes('Staff') || window.location.pathname.inc
 }
 window.switchPartyModalTab = switchPartyModalTab;
 
-function populateRateConfigTable(merchant) {
+window._rateModalState = window._rateModalState || {
+    merchantId: null,
+    activeCat: 'ALL',
+    collapsedCats: {},
+    collapsedSubs: {}
+};
+
+function escHtmlAttr(str) {
+    return String(str || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function getRateModalUnsavedSpecialRates() {
+    const map = {};
+    document.querySelectorAll(".cp-rate").forEach(input => {
+        const id = input.getAttribute("data-id");
+        const val = parseFloat(input.value);
+        if (!isNaN(val)) {
+            if (!map[id]) map[id] = {};
+            map[id].price = val;
+        }
+    });
+    document.querySelectorAll(".cbr-rate").forEach(input => {
+        const id = input.getAttribute("data-id");
+        const val = parseFloat(input.value);
+        if (!isNaN(val)) {
+            if (!map[id]) map[id] = {};
+            map[id].billRate = val;
+        }
+    });
+    document.querySelectorAll(".cp-box-rate").forEach(input => {
+        const id = input.getAttribute("data-id");
+        const val = parseFloat(input.value);
+        if (!isNaN(val)) {
+            if (!map[id]) map[id] = {};
+            map[id].boxPrice = val;
+        }
+    });
+    document.querySelectorAll(".cbr-box-rate").forEach(input => {
+        const id = input.getAttribute("data-id");
+        const val = parseFloat(input.value);
+        if (!isNaN(val)) {
+            if (!map[id]) map[id] = {};
+            map[id].boxBillRate = val;
+        }
+    });
+    return map;
+}
+
+function getEffectiveRateInfoForConfig(merchant, prod, unsavedSpecialRates) {
+    const custom = (unsavedSpecialRates && unsavedSpecialRates[prod.id])
+        ? unsavedSpecialRates[prod.id]
+        : ((merchant.specialRates || {})[prod.id] || {});
+    const adj = (typeof getMerchantAdjustmentForProduct === 'function')
+        ? getMerchantAdjustmentForProduct(merchant, prod)
+        : { pct: merchant.globalDiscount || 0, sourceLevel: (merchant.globalDiscount ? 'global' : 'base'), sourceLabel: (merchant.globalDiscount ? `Global ${merchant.globalDiscount}%` : 'Base Rate') };
+
+    const mrp = (prod.specifications && prod.specifications.mrp) ? prod.specifications.mrp : (prod.mrp !== undefined ? prod.mrp : (prod.price || 0));
+    const basePrice = (prod.price !== undefined ? prod.price : 0);
+    const baseBoxPrice = (prod.boxPrice !== undefined ? prod.boxPrice : basePrice);
+    const baseBillRate = (prod.billRate !== undefined && prod.billRate !== null) ? prod.billRate : 0;
+    const baseBoxBillRate = (prod.boxBillRate !== undefined && prod.boxBillRate !== null) ? prod.boxBillRate : baseBillRate;
+    const hasCustomPcs = custom.price !== undefined && !isNaN(parseFloat(custom.price));
+    const hasCustomBox = custom.boxPrice !== undefined && !isNaN(parseFloat(custom.boxPrice));
+    const hasCustomBillPcs = custom.billRate !== undefined && !isNaN(parseFloat(custom.billRate));
+    const hasCustomBillBox = custom.boxBillRate !== undefined && !isNaN(parseFloat(custom.boxBillRate));
+
+    const partyPrice = hasCustomPcs
+        ? Math.round(parseFloat(custom.price))
+        : (adj.pct !== 0 ? Math.round(basePrice * (1 + adj.pct / 100)) : basePrice);
+    const partyBoxPrice = hasCustomBox
+        ? Math.round(parseFloat(custom.boxPrice))
+        : (adj.pct !== 0 ? Math.round(baseBoxPrice * (1 + adj.pct / 100)) : baseBoxPrice);
+    const partyBillRate = hasCustomBillPcs
+        ? Math.round(parseFloat(custom.billRate))
+        : (adj.pct !== 0 ? Math.round(baseBillRate * (1 + adj.pct / 100)) : baseBillRate);
+    const partyBoxBillRate = hasCustomBillBox
+        ? Math.round(parseFloat(custom.boxBillRate))
+        : (adj.pct !== 0 ? Math.round(baseBoxBillRate * (1 + adj.pct / 100)) : baseBoxBillRate);
+
+    const resolveBadge = (isCustomFlag) => {
+        if (isCustomFlag) return { bg: '#eff6ff', color: '#1d4ed8', border: '#93c5fd', text: 'Custom ₹' };
+        if (adj.sourceLevel === 'sub') return { bg: '#f0fdf4', color: '#15803d', border: '#86efac', text: adj.sourceLabel };
+        if (adj.sourceLevel === 'cat') return { bg: '#eff6ff', color: '#1d4ed8', border: '#93c5fd', text: adj.sourceLabel };
+        if (adj.sourceLevel === 'global') return { bg: '#fef3c7', color: '#b45309', border: '#fcd34d', text: adj.sourceLabel };
+        return { bg: '#f1f5f9', color: '#475569', border: '#cbd5e1', text: adj.sourceLabel };
+    };
+    const pBadge = resolveBadge(hasCustomPcs);
+    const bBadge = resolveBadge(hasCustomBillPcs);
+
+    return {
+        mrp, basePrice, partyPrice, partyBoxPrice,
+        baseBillRate, baseBoxBillRate, partyBillRate, partyBoxBillRate,
+        adj, custom, hasCustomPcs, hasCustomBox, hasCustomBillPcs, hasCustomBillBox,
+        badgeBg: pBadge.bg, badgeColor: pBadge.color, badgeBorder: pBadge.border, badgeText: pBadge.text,
+        billBadgeBg: bBadge.bg, billBadgeColor: bBadge.color, billBadgeBorder: bBadge.border, billBadgeText: bBadge.text
+    };
+}
+
+function updateRateHierarchySummary(merchant) {
+    const sumEl = document.getElementById("rate-hierarchy-summary");
+    if (!sumEl || !merchant) return;
+    const gVal = parseFloat(merchant.globalDiscount) || 0;
+    const catCnt = Object.values(merchant.categoryDiscounts || {}).filter(v => v !== '' && v !== null && !isNaN(parseFloat(v))).length;
+    const subCnt = Object.values(merchant.subCategoryDiscounts || {}).filter(v => v !== '' && v !== null && !isNaN(parseFloat(v))).length;
+    const customCnt = Object.keys(merchant.specialRates || {}).length;
+    sumEl.textContent = `Active: Global ${gVal > 0 ? '+' : ''}${gVal}% • ${catCnt} Cat • ${subCnt} Sub-Cat • ${customCnt} Custom`;
+}
+
+function populateRateConfigTable(merchant, opts = {}) {
     try {
     if (!merchant) return;
     if (!merchant.specialRates) merchant.specialRates = {};
+    if (!merchant.categoryDiscounts) merchant.categoryDiscounts = {};
+    if (!merchant.subCategoryDiscounts) merchant.subCategoryDiscounts = {};
+
+    if (window._rateModalState.merchantId !== merchant.id) {
+        window._rateModalState = {
+            merchantId: merchant.id,
+            activeCat: 'ALL',
+            collapsedCats: {},
+            collapsedSubs: {}
+        };
+    }
+
+    const unsavedMap = opts.preserveUnsaved ? getRateModalUnsavedSpecialRates() : merchant.specialRates;
 
     const globalAdjEl = document.getElementById("rate-global-adj");
     if (globalAdjEl) globalAdjEl.value = (merchant.globalDiscount !== undefined && merchant.globalDiscount !== null) ? merchant.globalDiscount : 0;
@@ -2521,113 +2650,357 @@ function populateRateConfigTable(merchant) {
         }
     }
 
-    const searchEl = document.getElementById("rate-modal-search");
-    if (searchEl) searchEl.value = "";
+    if (!opts.keepSearch) {
+        const searchEl = document.getElementById("rate-modal-search");
+        if (searchEl) searchEl.value = "";
+    }
+
+    const allProdsRaw = (state.products || []).filter(Boolean);
+    const sortedProds = (typeof sortProductsBySubcategoryAndOrder === 'function')
+        ? sortProductsBySubcategoryAndOrder(allProdsRaw, 'all')
+        : [...allProdsRaw];
 
     const countEl = document.getElementById("rate-modal-item-count");
-    if (countEl) {
-        countEl.textContent = `${state.products ? state.products.length : 0} Items`;
-    }
+    if (countEl) countEl.textContent = `${sortedProds.length} Items`;
 
     const rateBadge = document.getElementById("pmodal-rate-badge");
     if (rateBadge) {
         const overrideCount = Object.keys(merchant.specialRates || {}).length;
-        rateBadge.textContent = overrideCount > 0 ? `${overrideCount} set` : '';
-        rateBadge.style.display = overrideCount > 0 ? 'inline-block' : 'none';
+        const ruleCount = Object.keys(merchant.categoryDiscounts || {}).length + Object.keys(merchant.subCategoryDiscounts || {}).length;
+        const totalBadge = overrideCount + ruleCount;
+        rateBadge.textContent = totalBadge > 0 ? `${totalBadge} set` : '';
+        rateBadge.style.display = totalBadge > 0 ? 'inline-block' : 'none';
+    }
+
+    updateRateHierarchySummary(merchant);
+
+    // Build ordered Category -> Sub-Category -> Products map
+    const catOrder = (state.categories && state.categories.length > 0) ? [...state.categories] : (typeof DEFAULT_CATEGORIES !== 'undefined' ? [...DEFAULT_CATEGORIES] : []);
+    const grouped = new Map();
+    const getNormCat = (p) => {
+        const raw = (p.category || 'Other').trim();
+        return (typeof normalizeCategoryName === 'function') ? normalizeCategoryName(raw) : raw;
+    };
+    const getSubCat = (p) => String(p.subcategory || p.subCategory || '').trim() || 'General / Standard';
+
+    catOrder.forEach(c => {
+        const normC = (typeof normalizeCategoryName === 'function') ? normalizeCategoryName(c) : c;
+        if (!grouped.has(normC)) grouped.set(normC, new Map());
+    });
+    sortedProds.forEach(p => {
+        const cat = getNormCat(p);
+        const sub = getSubCat(p);
+        if (!grouped.has(cat)) grouped.set(cat, new Map());
+        const subMap = grouped.get(cat);
+        if (!subMap.has(sub)) subMap.set(sub, []);
+        subMap.get(sub).push(p);
+    });
+
+    // Category filter pills
+    const pillsEl = document.getElementById("rate-modal-cat-pills");
+    if (pillsEl) {
+        let pillsHtml = `<button type="button" data-cat-filter="ALL" onclick="setRateModalCatFilter('ALL')" style="padding:0.2rem 0.6rem; border-radius:999px; font-size:0.74rem; font-weight:700; cursor:pointer; border:1px solid ${window._rateModalState.activeCat === 'ALL' ? '#0e254f' : '#cbd5e1'}; background:${window._rateModalState.activeCat === 'ALL' ? '#0e254f' : '#ffffff'}; color:${window._rateModalState.activeCat === 'ALL' ? '#ffffff' : '#334155'}; white-space:nowrap;">All Categories (${sortedProds.length})</button>`;
+        grouped.forEach((subMap, catName) => {
+            let cCount = 0;
+            subMap.forEach(arr => { cCount += arr.length; });
+            if (cCount === 0) return;
+            const isActive = window._rateModalState.activeCat === catName;
+            pillsHtml += `<button type="button" data-cat-filter="${escHtmlAttr(catName)}" onclick="setRateModalCatFilter(this.getAttribute('data-cat-filter'))" style="padding:0.2rem 0.6rem; border-radius:999px; font-size:0.74rem; font-weight:700; cursor:pointer; border:1px solid ${isActive ? '#1d4ed8' : '#cbd5e1'}; background:${isActive ? '#1d4ed8' : '#ffffff'}; color:${isActive ? '#ffffff' : '#334155'}; white-space:nowrap;">${escHtmlAttr(catName)} (${cCount})</button>`;
+        });
+        pillsEl.innerHTML = pillsHtml;
     }
 
     const tbody = document.getElementById("rate-config-tbody");
     if (!tbody) return;
     tbody.innerHTML = "";
 
-    const discount = (merchant.globalDiscount !== undefined && merchant.globalDiscount !== null) ? merchant.globalDiscount : 0;
+    const isMasterAdmin = typeof window !== 'undefined' && (window.location.pathname.includes('master_admin.html') || document.title.includes('Master Admin'));
+    const colSpan = isMasterAdmin ? 7 : 5;
+    const globalPctVal = (merchant.globalDiscount !== undefined && merchant.globalDiscount !== null) ? parseFloat(merchant.globalDiscount) || 0 : 0;
 
-    (state.products || []).forEach(p => {
-        if (!p) return;
-        const ovr = (merchant.specialRates || {})[p.id] || {};
-        const isDual = (p.packagingType === 'dual' || (p.boxQty && p.boxQty > 1));
+    grouped.forEach((subMap, catName) => {
+        let catCount = 0;
+        subMap.forEach(arr => { catCount += arr.length; });
+        if (catCount === 0) return;
 
-        const mrp = (p.specifications && p.specifications.mrp) ? p.specifications.mrp : (p.mrp !== undefined ? p.mrp : (p.price || 0));
-        const basePrice = (p.price !== undefined ? p.price : 0);
-        const partyPrice = discount !== 0 ? Math.round(basePrice * (1 + discount / 100)) : basePrice;
-        const baseBillRate = (p.billRate !== undefined && p.billRate !== null) ? p.billRate : 0;
+        const catVal = (merchant.categoryDiscounts && merchant.categoryDiscounts[catName] !== undefined && merchant.categoryDiscounts[catName] !== null && merchant.categoryDiscounts[catName] !== '')
+            ? merchant.categoryDiscounts[catName]
+            : '';
+        const isCatCollapsed = !!window._rateModalState.collapsedCats[catName];
+        const catAttr = escHtmlAttr(catName);
 
-                const isMasterAdmin = typeof window !== 'undefined' && (window.location.pathname.includes('master_admin.html') || document.title.includes('Master Admin'));
+        // Category Group Header Row
+        const trCat = document.createElement("tr");
+        trCat.className = "rate-cat-header-row";
+        trCat.setAttribute("data-cat-group", catName);
+        trCat.style.background = "#e2e8f0";
+        trCat.innerHTML = `
+            <td colspan="${colSpan}" class="rate-cat-header" style="padding:0.42rem 0.65rem; border-top:2px solid #94a3b8; border-bottom:1px solid #cbd5e1;">
+                <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
+                    <button type="button" data-cat-toggle="${catAttr}" onclick="toggleRateCategoryGroup(this.getAttribute('data-cat-toggle'))" style="display:inline-flex; align-items:center; gap:0.45rem; background:none; border:none; padding:0; cursor:pointer; color:#0e254f; font-weight:800; font-size:0.86rem; text-align:left;">
+                        <span class="cat-toggle-icon" style="display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:4px; background:#0e254f; color:#fff; font-size:0.75rem; font-weight:800;">${isCatCollapsed ? '+' : '−'}</span>
+                        <span>${escHtmlAttr(catName)}</span>
+                        <span style="font-size:0.73rem; font-weight:700; color:#475569; background:#ffffff; border:1px solid #cbd5e1; padding:1px 7px; border-radius:999px;">${catCount} Items</span>
+                    </button>
+                    <div style="display:flex; align-items:center; gap:0.35rem; flex-wrap:wrap;">
+                        <span style="font-size:0.72rem; font-weight:700; color:${catVal !== '' ? '#1d4ed8' : '#475569'}; background:${catVal !== '' ? '#eff6ff' : '#ffffff'}; border:1px solid ${catVal !== '' ? '#93c5fd' : '#cbd5e1'}; padding:2px 8px; border-radius:999px;">
+                            ${catVal !== '' ? `Cat Rule: ${parseFloat(catVal) > 0 ? '+' : ''}${catVal}%` : `Using Global (${globalPctVal > 0 ? '+' : ''}${globalPctVal}%)`}
+                        </span>
+                        <input type="number" step="0.5" class="rate-cat-adj-input" data-cat="${catAttr}" value="${catVal !== '' ? catVal : ''}" placeholder="Cat %" style="width:72px; height:26px; padding:0.15rem 0.35rem; font-size:0.78rem; font-weight:700; border:1px solid #93c5fd; border-radius:4px; text-align:center; background:#ffffff;">
+                        <button type="button" data-cat-apply="${catAttr}" onclick="applyCategoryAdjustment(this.getAttribute('data-cat-apply'))" class="btn btn-primary" style="padding:0.18rem 0.55rem; font-size:0.73rem; height:26px; font-weight:700;">Apply Cat %</button>
+                        ${catVal !== '' ? `<button type="button" data-cat-clear="${catAttr}" onclick="clearCategoryAdjustment(this.getAttribute('data-cat-clear'))" class="btn btn-secondary" style="padding:0.18rem 0.45rem; font-size:0.72rem; height:26px;" title="Clear Category discount">Clear</button>` : ''}
+                    </div>
+                </div>
+            </td>
+        `;
+        tbody.appendChild(trCat);
 
-        const tr = document.createElement("tr");
-        tr.setAttribute("data-model", (p.model || "").toLowerCase());
-        tr.setAttribute("data-category", (p.category || "").toLowerCase());
-        if (isMasterAdmin) {
-            tr.innerHTML = `
-                <td style="padding:0.25rem 0.55rem; vertical-align:middle;">
-                    <b style="color:#0f172a; font-size:0.83rem;">${p.model}</b> ${isDual ? `<span class="badge" style="font-size:0.65rem; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:1px 4px; border-radius:3px; font-weight:600;">Loose</span>` : ''}
-                    <span style="color:#64748b; font-size:0.75rem; margin-left:0.35rem;">(${p.category})</span>
+        subMap.forEach((items, subName) => {
+            const subKey = (typeof getMerchantSubCatKey === 'function') ? getMerchantSubCatKey(catName, subName) : `${catName}::${subName}`;
+            const subVal = (merchant.subCategoryDiscounts && merchant.subCategoryDiscounts[subKey] !== undefined && merchant.subCategoryDiscounts[subKey] !== null && merchant.subCategoryDiscounts[subKey] !== '')
+                ? merchant.subCategoryDiscounts[subKey]
+                : '';
+            const isSubCollapsed = !!window._rateModalState.collapsedSubs[subKey];
+            const subAttr = escHtmlAttr(subName);
+            const subKeyAttr = escHtmlAttr(subKey);
+            const parentHint = catVal !== ''
+                ? `Cat ${parseFloat(catVal) > 0 ? '+' : ''}${catVal}%`
+                : `Global ${globalPctVal > 0 ? '+' : ''}${globalPctVal}%`;
+
+            // Sub-Category Header Row
+            const trSub = document.createElement("tr");
+            trSub.className = "rate-subcat-header-row";
+            trSub.setAttribute("data-cat-group", catName);
+            trSub.setAttribute("data-subcat-group", subKey);
+            trSub.style.background = "#f8fafc";
+            trSub.innerHTML = `
+                <td colspan="${colSpan}" class="rate-subcat-header" style="padding:0.32rem 0.65rem 0.32rem 1.25rem; border-bottom:1px solid #e2e8f0;">
+                    <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.45rem;">
+                        <button type="button" data-subkey-toggle="${subKeyAttr}" onclick="toggleRateSubCategoryGroup(this.getAttribute('data-subkey-toggle'))" style="display:inline-flex; align-items:center; gap:0.4rem; background:none; border:none; padding:0; cursor:pointer; color:#1e293b; font-weight:700; font-size:0.79rem; text-align:left;">
+                            <span class="subcat-toggle-icon" style="font-size:0.75rem; color:#2563eb; width:14px;">${isSubCollapsed ? '▸' : '▾'}</span>
+                            <span style="text-transform:uppercase; letter-spacing:0.4px;">${escHtmlAttr(subName)}</span>
+                            <span style="font-size:0.7rem; color:#64748b; font-weight:600;">(${items.length})</span>
+                        </button>
+                        <div style="display:flex; align-items:center; gap:0.3rem; flex-wrap:wrap;">
+                            <span style="font-size:0.7rem; font-weight:700; color:${subVal !== '' ? '#15803d' : '#64748b'}; background:${subVal !== '' ? '#f0fdf4' : '#ffffff'}; border:1px solid ${subVal !== '' ? '#86efac' : '#cbd5e1'}; padding:1px 7px; border-radius:999px;">
+                                ${subVal !== '' ? `Sub Rule: ${parseFloat(subVal) > 0 ? '+' : ''}${subVal}%` : `Inherits ${parentHint}`}
+                            </span>
+                            <input type="number" step="0.5" class="rate-subcat-adj-input" data-cat="${catAttr}" data-subcat="${subAttr}" data-subkey="${subKeyAttr}" value="${subVal !== '' ? subVal : ''}" placeholder="Sub %" style="width:68px; height:24px; padding:0.1rem 0.3rem; font-size:0.76rem; font-weight:700; border:1px solid #86efac; border-radius:4px; text-align:center; background:#ffffff;">
+                            <button type="button" data-subkey-apply="${subKeyAttr}" onclick="applySubCategoryAdjustment(this.getAttribute('data-subkey-apply'))" style="padding:0.15rem 0.5rem; font-size:0.71rem; height:24px; font-weight:700; border-radius:4px; border:1px solid #16a34a; background:#f0fdf4; color:#15803d; cursor:pointer;">Apply Sub %</button>
+                            ${subVal !== '' ? `<button type="button" data-subkey-clear="${subKeyAttr}" onclick="clearSubCategoryAdjustment(this.getAttribute('data-subkey-clear'))" class="btn btn-secondary" style="padding:0.12rem 0.4rem; font-size:0.7rem; height:24px;" title="Clear Sub-Category discount">Clear</button>` : ''}
+                        </div>
+                    </div>
                 </td>
-                <td style="padding:0.25rem 0.55rem; vertical-align:middle; font-weight:600; color:#64748b; font-size:0.82rem;" title="Catalog Base / MRP Price">₹${mrp}</td>
-                <td style="padding:0.25rem 0.55rem; vertical-align:middle; font-weight:700; color:#0e254f; font-size:0.82rem;" title="Party price after Global Discount">₹${partyPrice}${discount !== 0 ? `<br><small style="color:${discount < 0 ? '#16a34a' : '#dc2626'}; font-size:0.68rem; font-weight:700;">(${discount > 0 ? '+' : ''}${discount}%)</small>` : ''}</td>
-                <td style="padding:0.25rem 0.55rem; vertical-align:middle; font-weight:600; color:#334155; font-size:0.82rem;" title="Catalog default base Bill Rate">₹${baseBillRate}</td>
-                <td style="padding:0.25rem 0.55rem; vertical-align:middle;"><input type="number" class="cp-rate" data-id="${p.id}" value="${ovr.price !== undefined ? ovr.price : ''}" step="0.01" placeholder="Custom Price" style="width:120px; height:28px; padding:0.2rem 0.45rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem;"></td>
-                <td style="padding:0.25rem 0.55rem; vertical-align:middle;"><input type="number" class="cbr-rate" data-id="${p.id}" value="${ovr.billRate !== undefined ? ovr.billRate : ''}" step="0.01" placeholder="Custom Bill Rate" style="width:120px; height:28px; padding:0.2rem 0.45rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem;"></td>
-                <td style="padding:0.25rem 0.55rem; vertical-align:middle; text-align:center;"><button type="button" class="btn btn-danger" style="padding:0.15rem 0.45rem; font-size:0.72rem; line-height:1;" onclick="resetProductOverride('${merchant.id}','${p.id}')" title="Reset override"><i class="fa-solid fa-rotate-left"></i> Reset</button></td>
             `;
-        } else {
-            tr.innerHTML = `
-                <td style="padding:0.25rem 0.55rem; vertical-align:middle;">
-                    <b style="color:#0f172a; font-size:0.83rem;">${p.model}</b> ${isDual ? `<span class="badge" style="font-size:0.65rem; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:1px 4px; border-radius:3px; font-weight:600;">Loose</span>` : ''}
-                    <span style="color:#64748b; font-size:0.75rem; margin-left:0.35rem;">(${p.category})</span>
-                </td>
-                <td style="padding:0.25rem 0.55rem; vertical-align:middle; font-weight:600; color:#64748b; font-size:0.82rem;" title="Catalog Base / MRP Price">₹${mrp}</td>
-                <td style="padding:0.25rem 0.55rem; vertical-align:middle; font-weight:600; color:#334155; font-size:0.82rem;" title="Catalog default Rate">₹${baseBillRate}</td>
-                <td style="padding:0.25rem 0.55rem; vertical-align:middle;"><input type="number" class="cbr-rate" data-id="${p.id}" value="${ovr.billRate !== undefined ? ovr.billRate : ''}" step="0.01" placeholder="Custom Rate" style="width:120px; height:28px; padding:0.2rem 0.45rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem;"></td>
-                <td style="padding:0.25rem 0.55rem; vertical-align:middle; text-align:center;"><button type="button" class="btn btn-danger" style="padding:0.15rem 0.45rem; font-size:0.72rem; line-height:1;" onclick="resetProductOverride('${merchant.id}','${p.id}')" title="Reset override"><i class="fa-solid fa-rotate-left"></i> Reset</button></td>
-            `;
-        }
-        tbody.appendChild(tr);
+            tbody.appendChild(trSub);
 
-        if (isDual) {
-            const boxMrp = (p.boxMrp !== undefined ? p.boxMrp : (p.specifications && p.specifications.boxMrp ? p.specifications.boxMrp : (p.boxPrice !== undefined ? p.boxPrice : mrp)));
-            const baseBoxPrice = (p.boxPrice !== undefined ? p.boxPrice : basePrice);
-            const partyBoxPrice = discount !== 0 ? Math.round(baseBoxPrice * (1 + discount / 100)) : baseBoxPrice;
-            const baseBoxBillRate = (p.boxBillRate !== undefined ? p.boxBillRate : baseBillRate);
+            items.forEach(p => {
+                const isDual = (p.packagingType === 'dual' || (p.boxQty && p.boxQty > 1));
+                const info = getEffectiveRateInfoForConfig(merchant, p, unsavedMap);
+                const ovr = info.custom;
+                const baseBillRate = (p.billRate !== undefined && p.billRate !== null) ? p.billRate : 0;
+                const orderTag = p.displayOrder ? `<span style="font-size:0.68rem; color:#64748b; margin-right:4px;">#${p.displayOrder}</span>` : '';
 
-                        const trBox = document.createElement("tr");
-            trBox.classList.add("box-pack-row");
-            trBox.setAttribute("data-model", (p.model || "").toLowerCase());
-            trBox.setAttribute("data-category", (p.category || "").toLowerCase());
-            trBox.style.background = "#f8fafc";
-            if (isMasterAdmin) {
-                trBox.innerHTML = `
-                    <td style="padding:0.2rem 0.55rem 0.2rem 1.25rem; vertical-align:middle;">
-                        <span style="font-size:0.75rem; font-weight:700; color:#1d4ed8;">📦 Box Pack (${p.boxQty || 1} pcs/box)</span>
-                        <span style="color:#64748b; font-size:0.72rem; margin-left:0.25rem;">Rate/pc</span>
-                    </td>
-                    <td style="padding:0.2rem 0.55rem; vertical-align:middle; color:#64748b; font-size:0.82rem;">₹${boxMrp}</td>
-                    <td style="padding:0.2rem 0.55rem; vertical-align:middle; color:#1e40af; font-weight:700; font-size:0.82rem;">₹${partyBoxPrice}${discount !== 0 ? `<br><small style="color:${discount < 0 ? '#16a34a' : '#dc2626'}; font-size:0.68rem; font-weight:700;">(${discount > 0 ? '+' : ''}${discount}%)</small>` : ''}</td>
-                    <td style="padding:0.2rem 0.55rem; vertical-align:middle; color:#475569; font-size:0.82rem;">₹${baseBoxBillRate}</td>
-                    <td style="padding:0.2rem 0.55rem; vertical-align:middle;"><input type="number" class="cp-box-rate" data-id="${p.id}" value="${ovr.boxPrice !== undefined ? ovr.boxPrice : ''}" step="0.01" placeholder="Box Rate/pc" style="width:120px; height:28px; padding:0.2rem 0.45rem; border:1px solid #93c5fd; background:#fff; border-radius:4px; font-size:0.82rem;"></td>
-                    <td style="padding:0.2rem 0.55rem; vertical-align:middle;"><input type="number" class="cbr-box-rate" data-id="${p.id}" value="${ovr.boxBillRate !== undefined ? ovr.boxBillRate : ''}" step="0.01" placeholder="Box Bill Rate" style="width:120px; height:28px; padding:0.2rem 0.45rem; border:1px solid #93c5fd; background:#fff; border-radius:4px; font-size:0.82rem;"></td>
-                    <td style="padding:0.2rem 0.55rem; vertical-align:middle; text-align:center;"></td>
-                `;
-            } else {
-                trBox.innerHTML = `
-                    <td style="padding:0.2rem 0.55rem 0.2rem 1.25rem; vertical-align:middle;">
-                        <span style="font-size:0.75rem; font-weight:700; color:#1d4ed8;">📦 Box Pack (${p.boxQty || 1} pcs/box)</span>
-                        <span style="color:#64748b; font-size:0.72rem; margin-left:0.25rem;">Rate/pc</span>
-                    </td>
-                    <td style="padding:0.2rem 0.55rem; vertical-align:middle; color:#64748b; font-size:0.82rem;">₹${boxMrp}</td>
-                    <td style="padding:0.2rem 0.55rem; vertical-align:middle; color:#475569; font-size:0.82rem;">₹${baseBoxBillRate}</td>
-                    <td style="padding:0.2rem 0.55rem; vertical-align:middle;"><input type="number" class="cbr-box-rate" data-id="${p.id}" value="${ovr.boxBillRate !== undefined ? ovr.boxBillRate : ''}" step="0.01" placeholder="Box Rate" style="width:120px; height:28px; padding:0.2rem 0.45rem; border:1px solid #93c5fd; background:#fff; border-radius:4px; font-size:0.82rem;"></td>
-                    <td style="padding:0.2rem 0.55rem; vertical-align:middle; text-align:center;"></td>
-                `;
-            }
-            tbody.appendChild(trBox);
-        }
+                const tr = document.createElement("tr");
+                tr.className = "rate-prod-row";
+                tr.setAttribute("data-prod-id", p.id);
+                tr.setAttribute("data-cat-group", catName);
+                tr.setAttribute("data-subcat-group", subKey);
+                tr.setAttribute("data-model", (p.model || "").toLowerCase());
+                tr.setAttribute("data-category", catName.toLowerCase());
+                tr.setAttribute("data-subcategory", subName.toLowerCase());
+
+                if (isMasterAdmin) {
+                    tr.innerHTML = `
+                        <td style="padding:0.28rem 0.55rem 0.28rem 1.75rem; vertical-align:middle;">
+                            ${orderTag}<b style="color:#0f172a; font-size:0.83rem;">${escHtmlAttr(p.model)}</b> ${isDual ? `<span class="badge" style="font-size:0.65rem; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:1px 4px; border-radius:3px; font-weight:600;">Loose</span>` : ''}
+                            <span style="color:#64748b; font-size:0.72rem; margin-left:0.3rem;">(${escHtmlAttr(subName)})</span>
+                        </td>
+                        <td style="padding:0.28rem 0.55rem; vertical-align:middle; font-weight:600; color:#64748b; font-size:0.82rem;" title="Catalog Base / MRP Price">₹${info.mrp}</td>
+                        <td id="rate-eff-cell-${escHtmlAttr(p.id)}" style="padding:0.28rem 0.55rem; vertical-align:middle; font-weight:700; color:#0e254f; font-size:0.82rem;" title="Party effective price">
+                            ₹${info.partyPrice}
+                            <br><span style="display:inline-block; margin-top:2px; font-size:0.67rem; font-weight:700; padding:0px 5px; border-radius:4px; background:${info.badgeBg}; color:${info.badgeColor}; border:1px solid ${info.badgeBorder};">${info.badgeText}</span>
+                        </td>
+                        <td style="padding:0.28rem 0.55rem; vertical-align:middle; font-weight:600; color:#334155; font-size:0.82rem;" title="Catalog default base Bill Rate">₹${baseBillRate}</td>
+                        <td style="padding:0.28rem 0.55rem; vertical-align:middle;"><input type="number" class="cp-rate" data-id="${escHtmlAttr(p.id)}" value="${ovr.price !== undefined ? ovr.price : ''}" oninput="onRateCustomPriceInput('${escHtmlAttr(p.id)}')" step="0.01" placeholder="Custom Price" style="width:118px; height:28px; padding:0.2rem 0.45rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem;"></td>
+                        <td style="padding:0.28rem 0.55rem; vertical-align:middle;"><input type="number" class="cbr-rate" data-id="${escHtmlAttr(p.id)}" value="${ovr.billRate !== undefined ? ovr.billRate : ''}" step="0.01" placeholder="Custom Bill Rate" style="width:118px; height:28px; padding:0.2rem 0.45rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem;"></td>
+                        <td style="padding:0.28rem 0.55rem; vertical-align:middle; text-align:center;"><button type="button" class="btn btn-danger" style="padding:0.15rem 0.45rem; font-size:0.72rem; line-height:1;" onclick="resetProductOverride('${escHtmlAttr(merchant.id)}','${escHtmlAttr(p.id)}')" title="Reset override"><i class="fa-solid fa-rotate-left"></i> Reset</button></td>
+                    `;
+                } else {
+                    tr.innerHTML = `
+                        <td style="padding:0.28rem 0.55rem 0.28rem 1.75rem; vertical-align:middle;">
+                            ${orderTag}<b style="color:#0f172a; font-size:0.83rem;">${escHtmlAttr(p.model)}</b> ${isDual ? `<span class="badge" style="font-size:0.65rem; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:1px 4px; border-radius:3px; font-weight:600;">Loose</span>` : ''}
+                            <span style="color:#64748b; font-size:0.72rem; margin-left:0.3rem;">(${escHtmlAttr(subName)})</span>
+                        </td>
+                        <td style="padding:0.28rem 0.55rem; vertical-align:middle; font-weight:600; color:#64748b; font-size:0.82rem;" title="Catalog Base / MRP Price">₹${info.mrp}</td>
+                        <td id="rate-eff-cell-${escHtmlAttr(p.id)}" style="padding:0.28rem 0.55rem; vertical-align:middle; font-weight:700; color:#0e254f; font-size:0.82rem;" title="Party effective rate">
+                            ₹${info.partyBillRate}
+                            <br><span style="display:inline-block; margin-top:2px; font-size:0.67rem; font-weight:700; padding:0px 5px; border-radius:4px; background:${info.billBadgeBg}; color:${info.billBadgeColor}; border:1px solid ${info.billBadgeBorder};">${info.billBadgeText}</span>
+                        </td>
+                        <td style="padding:0.28rem 0.55rem; vertical-align:middle;"><input type="number" class="cbr-rate" data-id="${escHtmlAttr(p.id)}" value="${ovr.billRate !== undefined ? ovr.billRate : ''}" oninput="onRateCustomPriceInput('${escHtmlAttr(p.id)}')" step="0.01" placeholder="Custom Rate" style="width:120px; height:28px; padding:0.2rem 0.45rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem;"></td>
+                        <td style="padding:0.28rem 0.55rem; vertical-align:middle; text-align:center;"><button type="button" class="btn btn-danger" style="padding:0.15rem 0.45rem; font-size:0.72rem; line-height:1;" onclick="resetProductOverride('${escHtmlAttr(merchant.id)}','${escHtmlAttr(p.id)}')" title="Reset override"><i class="fa-solid fa-rotate-left"></i> Reset</button></td>
+                    `;
+                }
+                tbody.appendChild(tr);
+
+                if (isDual) {
+                    const boxMrp = (p.boxMrp !== undefined ? p.boxMrp : (p.specifications && p.specifications.boxMrp ? p.specifications.boxMrp : (p.boxPrice !== undefined ? p.boxPrice : info.mrp)));
+                    const baseBoxBillRate = (p.boxBillRate !== undefined ? p.boxBillRate : baseBillRate);
+
+                    const trBox = document.createElement("tr");
+                    trBox.className = "rate-prod-row box-pack-row";
+                    trBox.setAttribute("data-prod-id", p.id);
+                    trBox.setAttribute("data-cat-group", catName);
+                    trBox.setAttribute("data-subcat-group", subKey);
+                    trBox.setAttribute("data-model", (p.model || "").toLowerCase());
+                    trBox.setAttribute("data-category", catName.toLowerCase());
+                    trBox.setAttribute("data-subcategory", subName.toLowerCase());
+                    trBox.style.background = "#f8fafc";
+                    if (isMasterAdmin) {
+                        trBox.innerHTML = `
+                            <td style="padding:0.22rem 0.55rem 0.22rem 2.25rem; vertical-align:middle;">
+                                <span style="font-size:0.75rem; font-weight:700; color:#1d4ed8;">📦 Box Pack (${p.boxQty || 1} pcs/box)</span>
+                                <span style="color:#64748b; font-size:0.72rem; margin-left:0.25rem;">Rate/pc</span>
+                            </td>
+                            <td style="padding:0.22rem 0.55rem; vertical-align:middle; color:#64748b; font-size:0.82rem;">₹${boxMrp}</td>
+                            <td id="rate-eff-box-cell-${escHtmlAttr(p.id)}" style="padding:0.22rem 0.55rem; vertical-align:middle; color:#1e40af; font-weight:700; font-size:0.82rem;">₹${info.partyBoxPrice}${info.adj.pct !== 0 && !info.hasCustomBox ? `<br><small style="color:${info.adj.pct < 0 ? '#16a34a' : '#dc2626'}; font-size:0.68rem; font-weight:700;">(${info.adj.pct > 0 ? '+' : ''}${info.adj.pct}%)</small>` : ''}</td>
+                            <td style="padding:0.22rem 0.55rem; vertical-align:middle; color:#475569; font-size:0.82rem;">₹${baseBoxBillRate}</td>
+                            <td style="padding:0.22rem 0.55rem; vertical-align:middle;"><input type="number" class="cp-box-rate" data-id="${escHtmlAttr(p.id)}" value="${ovr.boxPrice !== undefined ? ovr.boxPrice : ''}" step="0.01" placeholder="Box Rate/pc" style="width:118px; height:28px; padding:0.2rem 0.45rem; border:1px solid #93c5fd; background:#fff; border-radius:4px; font-size:0.82rem;"></td>
+                            <td style="padding:0.22rem 0.55rem; vertical-align:middle;"><input type="number" class="cbr-box-rate" data-id="${escHtmlAttr(p.id)}" value="${ovr.boxBillRate !== undefined ? ovr.boxBillRate : ''}" step="0.01" placeholder="Box Bill Rate" style="width:118px; height:28px; padding:0.2rem 0.45rem; border:1px solid #93c5fd; background:#fff; border-radius:4px; font-size:0.82rem;"></td>
+                            <td style="padding:0.22rem 0.55rem; vertical-align:middle; text-align:center;"></td>
+                        `;
+                    } else {
+                        trBox.innerHTML = `
+                            <td style="padding:0.22rem 0.55rem 0.22rem 2.25rem; vertical-align:middle;">
+                                <span style="font-size:0.75rem; font-weight:700; color:#1d4ed8;">📦 Box Pack (${p.boxQty || 1} pcs/box)</span>
+                                <span style="color:#64748b; font-size:0.72rem; margin-left:0.25rem;">Rate/pc</span>
+                            </td>
+                            <td style="padding:0.22rem 0.55rem; vertical-align:middle; color:#64748b; font-size:0.82rem;">₹${boxMrp}</td>
+                            <td style="padding:0.22rem 0.55rem; vertical-align:middle; color:#475569; font-size:0.82rem;">₹${baseBoxBillRate}</td>
+                            <td style="padding:0.22rem 0.55rem; vertical-align:middle;"><input type="number" class="cbr-box-rate" data-id="${escHtmlAttr(p.id)}" value="${ovr.boxBillRate !== undefined ? ovr.boxBillRate : ''}" step="0.01" placeholder="Box Rate" style="width:120px; height:28px; padding:0.2rem 0.45rem; border:1px solid #93c5fd; background:#fff; border-radius:4px; font-size:0.82rem;"></td>
+                            <td style="padding:0.22rem 0.55rem; vertical-align:middle; text-align:center;"></td>
+                        `;
+                    }
+                    tbody.appendChild(trBox);
+                }
+            });
+        });
     });
+
+    applyRateModalVisibility();
     } catch (err) {
         console.error("Error in populateRateConfigTable:", err);
     }
 }
 window.populateRateConfigTable = populateRateConfigTable;
+
+function onRateCustomPriceInput(prodId) {
+    const m = (state.merchants || []).find(x => x.id === editingMerchantId);
+    const p = (state.products || []).find(x => x.id === prodId);
+    const cell = document.getElementById(`rate-eff-cell-${prodId}`);
+    if (!m || !p || !cell) return;
+    const isMasterAdmin = typeof window !== 'undefined' && (window.location.pathname.includes('master_admin.html') || document.title.includes('Master Admin'));
+    const unsaved = getRateModalUnsavedSpecialRates();
+    const info = getEffectiveRateInfoForConfig(m, p, unsaved);
+    if (isMasterAdmin) {
+        cell.innerHTML = `₹${info.partyPrice}<br><span style="display:inline-block; margin-top:2px; font-size:0.67rem; font-weight:700; padding:0px 5px; border-radius:4px; background:${info.badgeBg}; color:${info.badgeColor}; border:1px solid ${info.badgeBorder};">${info.badgeText}</span>`;
+    } else {
+        cell.innerHTML = `₹${info.partyBillRate}<br><span style="display:inline-block; margin-top:2px; font-size:0.67rem; font-weight:700; padding:0px 5px; border-radius:4px; background:${info.billBadgeBg}; color:${info.billBadgeColor}; border:1px solid ${info.billBadgeBorder};">${info.billBadgeText}</span>`;
+    }
+}
+window.onRateCustomPriceInput = onRateCustomPriceInput;
+
+function applyRateModalVisibility() {
+    const tbody = document.getElementById("rate-config-tbody");
+    if (!tbody) return;
+    const q = (document.getElementById("rate-modal-search")?.value || "").toLowerCase().trim();
+    const activeCat = window._rateModalState.activeCat || 'ALL';
+    const collapsedCats = window._rateModalState.collapsedCats || {};
+    const collapsedSubs = window._rateModalState.collapsedSubs || {};
+
+    const prodRows = tbody.querySelectorAll("tr.rate-prod-row");
+    const catHasVisibleProd = new Set();
+    const subHasVisibleProd = new Set();
+    let visibleCount = 0;
+
+    prodRows.forEach(r => {
+        const cat = r.getAttribute("data-cat-group") || "";
+        const sub = r.getAttribute("data-subcat-group") || "";
+        const model = r.getAttribute("data-model") || "";
+        const catLow = r.getAttribute("data-category") || "";
+        const subLow = r.getAttribute("data-subcategory") || "";
+
+        const matchesCat = (activeCat === 'ALL' || cat === activeCat);
+        const matchesSearch = !q || model.includes(q) || catLow.includes(q) || subLow.includes(q);
+        const collapsedHidden = !q && (!!collapsedCats[cat] || !!collapsedSubs[sub]);
+
+        if (matchesCat && matchesSearch) {
+            catHasVisibleProd.add(cat);
+            subHasVisibleProd.add(sub);
+            if (!r.classList.contains("box-pack-row")) visibleCount++;
+            r.style.display = collapsedHidden ? "none" : "";
+        } else {
+            r.style.display = "none";
+        }
+    });
+
+    tbody.querySelectorAll("tr.rate-cat-header-row").forEach(hdr => {
+        const cat = hdr.getAttribute("data-cat-group") || "";
+        const matchesCat = (activeCat === 'ALL' || cat === activeCat);
+        const show = matchesCat && (!q || catHasVisibleProd.has(cat));
+        hdr.style.display = show ? "" : "none";
+    });
+
+    tbody.querySelectorAll("tr.rate-subcat-header-row").forEach(hdr => {
+        const cat = hdr.getAttribute("data-cat-group") || "";
+        const sub = hdr.getAttribute("data-subcat-group") || "";
+        const matchesCat = (activeCat === 'ALL' || cat === activeCat);
+        const collapsedByCat = !q && !!collapsedCats[cat];
+        const show = matchesCat && !collapsedByCat && (!q || subHasVisibleProd.has(sub));
+        hdr.style.display = show ? "" : "none";
+    });
+
+    const countEl = document.getElementById("rate-modal-item-count");
+    if (countEl) {
+        const total = state.products ? state.products.length : 0;
+        countEl.textContent = (q || activeCat !== 'ALL') ? `${visibleCount} of ${total} Items` : `${total} Items`;
+    }
+}
+
+function setRateModalCatFilter(catName) {
+    window._rateModalState.activeCat = catName || 'ALL';
+    const m = (state.merchants || []).find(x => x.id === editingMerchantId);
+    if (m) populateRateConfigTable(m, { preserveUnsaved: true, keepSearch: true });
+}
+window.setRateModalCatFilter = setRateModalCatFilter;
+
+function toggleRateCategoryGroup(catName) {
+    window._rateModalState.collapsedCats[catName] = !window._rateModalState.collapsedCats[catName];
+    const m = (state.merchants || []).find(x => x.id === editingMerchantId);
+    if (m) populateRateConfigTable(m, { preserveUnsaved: true, keepSearch: true });
+}
+window.toggleRateCategoryGroup = toggleRateCategoryGroup;
+
+function toggleRateSubCategoryGroup(subKey) {
+    window._rateModalState.collapsedSubs[subKey] = !window._rateModalState.collapsedSubs[subKey];
+    const m = (state.merchants || []).find(x => x.id === editingMerchantId);
+    if (m) populateRateConfigTable(m, { preserveUnsaved: true, keepSearch: true });
+}
+window.toggleRateSubCategoryGroup = toggleRateSubCategoryGroup;
+
+function toggleAllRateGroups(expand) {
+    if (expand) {
+        window._rateModalState.collapsedCats = {};
+        window._rateModalState.collapsedSubs = {};
+    } else {
+        document.querySelectorAll("tr.rate-cat-header-row").forEach(r => {
+            window._rateModalState.collapsedCats[r.getAttribute("data-cat-group")] = true;
+        });
+    }
+    const m = (state.merchants || []).find(x => x.id === editingMerchantId);
+    if (m) populateRateConfigTable(m, { preserveUnsaved: true, keepSearch: true });
+}
+window.toggleAllRateGroups = toggleAllRateGroups;
 
 function openRateConfigModal(merchantId) {
     openPartyDetailsModal(merchantId, 'rates');
@@ -2635,32 +3008,7 @@ function openRateConfigModal(merchantId) {
 window.openRateConfigModal = openRateConfigModal;
 
 function filterRateModalProducts() {
-    const q = (document.getElementById("rate-modal-search")?.value || "").toLowerCase().trim();
-    const tbody = document.getElementById("rate-config-tbody");
-    if (!tbody) return;
-    const rows = tbody.querySelectorAll("tr");
-    let visibleCount = 0;
-    rows.forEach(r => {
-        if (!q) {
-            r.style.display = "";
-            if (!r.classList.contains("box-pack-row")) visibleCount++;
-            return;
-        }
-        const model = r.getAttribute("data-model") || "";
-        const cat = r.getAttribute("data-category") || "";
-        const text = r.textContent.toLowerCase();
-        if (model.includes(q) || cat.includes(q) || text.includes(q)) {
-            r.style.display = "";
-            if (!r.classList.contains("box-pack-row")) visibleCount++;
-        } else {
-            r.style.display = "none";
-        }
-    });
-    const countEl = document.getElementById("rate-modal-item-count");
-    if (countEl) {
-        const total = state.products ? state.products.length : 0;
-        countEl.textContent = q ? `${visibleCount} of ${total} Items` : `${total} Items`;
-    }
+    applyRateModalVisibility();
 }
 window.filterRateModalProducts = filterRateModalProducts;
 
@@ -2668,19 +3016,86 @@ function clearRateModalSearch() {
     const input = document.getElementById("rate-modal-search");
     if (input) {
         input.value = "";
-        filterRateModalProducts();
+        applyRateModalVisibility();
         input.focus();
     }
 }
 window.clearRateModalSearch = clearRateModalSearch;
 
+function applyCategoryAdjustment(catName) {
+    const m = (state.merchants || []).find(x => x.id === editingMerchantId);
+    if (!m || !catName) return;
+    if (!m.categoryDiscounts) m.categoryDiscounts = {};
+    const inputEl = Array.from(document.querySelectorAll(".rate-cat-adj-input")).find(el => el.getAttribute("data-cat") === catName);
+    const raw = inputEl ? inputEl.value.trim() : '';
+    if (raw === '') {
+        delete m.categoryDiscounts[catName];
+    } else {
+        const val = parseFloat(raw);
+        if (isNaN(val)) return;
+        m.categoryDiscounts[catName] = val;
+    }
+    saveState(['merchants']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['merchants']);
+    populateRateConfigTable(m, { preserveUnsaved: true, keepSearch: true });
+    renderMerchantsGrid();
+    if (typeof showToast === 'function') showToast(`${catName} discount updated for ${m.name}!`, 'success');
+}
+window.applyCategoryAdjustment = applyCategoryAdjustment;
+
+function clearCategoryAdjustment(catName) {
+    const m = (state.merchants || []).find(x => x.id === editingMerchantId);
+    if (!m || !catName) return;
+    if (m.categoryDiscounts) delete m.categoryDiscounts[catName];
+    saveState(['merchants']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['merchants']);
+    populateRateConfigTable(m, { preserveUnsaved: true, keepSearch: true });
+    renderMerchantsGrid();
+}
+window.clearCategoryAdjustment = clearCategoryAdjustment;
+
+function applySubCategoryAdjustment(subKey) {
+    const m = (state.merchants || []).find(x => x.id === editingMerchantId);
+    if (!m || !subKey) return;
+    if (!m.subCategoryDiscounts) m.subCategoryDiscounts = {};
+    const inputEl = Array.from(document.querySelectorAll(".rate-subcat-adj-input")).find(el => el.getAttribute("data-subkey") === subKey);
+    const raw = inputEl ? inputEl.value.trim() : '';
+    if (raw === '') {
+        delete m.subCategoryDiscounts[subKey];
+    } else {
+        const val = parseFloat(raw);
+        if (isNaN(val)) return;
+        m.subCategoryDiscounts[subKey] = val;
+    }
+    saveState(['merchants']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['merchants']);
+    populateRateConfigTable(m, { preserveUnsaved: true, keepSearch: true });
+    renderMerchantsGrid();
+    if (typeof showToast === 'function') showToast(`Sub-Category discount updated for ${m.name}!`, 'success');
+}
+window.applySubCategoryAdjustment = applySubCategoryAdjustment;
+
+function clearSubCategoryAdjustment(subKey) {
+    const m = (state.merchants || []).find(x => x.id === editingMerchantId);
+    if (!m || !subKey) return;
+    if (m.subCategoryDiscounts) delete m.subCategoryDiscounts[subKey];
+    saveState(['merchants']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['merchants']);
+    populateRateConfigTable(m, { preserveUnsaved: true, keepSearch: true });
+    renderMerchantsGrid();
+}
+window.clearSubCategoryAdjustment = clearSubCategoryAdjustment;
+
 function applyGlobalAdjustment() {
     const m = (state.merchants || []).find(x => x.id === editingMerchantId);
     if (m) {
         m.globalDiscount = parseFloat(document.getElementById("rate-global-adj").value) || 0;
-        saveState();
-        if (typeof syncToCloud === 'function') syncToCloud();
-        alert(`Global adjustment set to ${m.globalDiscount}% for ${m.name}.`);
+        saveState(['merchants']);
+        if (typeof syncToCloud === 'function') syncToCloud(true, ['merchants']);
+        populateRateConfigTable(m, { preserveUnsaved: true, keepSearch: true });
+        renderMerchantsGrid();
+        if (typeof showToast === 'function') showToast(`Global adjustment set to ${m.globalDiscount}% for ${m.name}.`, 'success');
+        else alert(`Global adjustment set to ${m.globalDiscount}% for ${m.name}.`);
     }
 }
 
@@ -2699,7 +3114,6 @@ function applyBillPercentageToAll(explicitPct) {
     if (m) m.billPercentage = pct;
 
     let updatedCount = 0;
-    const discount = (m && m.globalDiscount !== undefined && m.globalDiscount !== null) ? m.globalDiscount : 0;
 
     document.querySelectorAll(".cbr-rate").forEach(cbrInput => {
         const prodId = cbrInput.getAttribute("data-id");
@@ -2707,8 +3121,11 @@ function applyBillPercentageToAll(explicitPct) {
         if (!p) return;
 
         const cpInput = document.querySelector('.cp-rate[data-id="' + prodId + '"]');
+        const adj = (m && typeof getMerchantAdjustmentForProduct === 'function')
+            ? getMerchantAdjustmentForProduct(m, p)
+            : { pct: (m && m.globalDiscount) ? m.globalDiscount : 0 };
         const basePrice = (p.price !== undefined ? p.price : 0);
-        const partyPrice = discount !== 0 ? Math.round(basePrice * (1 + discount / 100)) : basePrice;
+        const partyPrice = adj.pct !== 0 ? Math.round(basePrice * (1 + adj.pct / 100)) : basePrice;
 
         let effectivePrice = (cpInput && !isNaN(parseFloat(cpInput.value)) && parseFloat(cpInput.value) > 0)
             ? parseFloat(cpInput.value)
@@ -2721,7 +3138,7 @@ function applyBillPercentageToAll(explicitPct) {
         cbrInput.style.backgroundColor = "#f0fdf4";
         setTimeout(() => {
             cbrInput.style.borderColor = "#cbd5e1";
-            cbrInput.style.backgroundColor = "#ffffff";
+            cbrInput.style.backgroundColor = "";
         }, 800);
 
         updatedCount++;
@@ -2733,8 +3150,11 @@ function applyBillPercentageToAll(explicitPct) {
         if (!p) return;
 
         const cpBoxInput = document.querySelector('.cp-box-rate[data-id="' + prodId + '"]');
+        const adj = (m && typeof getMerchantAdjustmentForProduct === 'function')
+            ? getMerchantAdjustmentForProduct(m, p)
+            : { pct: (m && m.globalDiscount) ? m.globalDiscount : 0 };
         const baseBoxPrice = (p.boxPrice !== undefined ? p.boxPrice : (p.price || 0));
-        const partyBoxPrice = discount !== 0 ? Math.round(baseBoxPrice * (1 + discount / 100)) : baseBoxPrice;
+        const partyBoxPrice = adj.pct !== 0 ? Math.round(baseBoxPrice * (1 + adj.pct / 100)) : baseBoxPrice;
 
         let effectiveBoxPrice = (cpBoxInput && !isNaN(parseFloat(cpBoxInput.value)) && parseFloat(cpBoxInput.value) > 0)
             ? parseFloat(cpBoxInput.value)
@@ -2747,7 +3167,7 @@ function applyBillPercentageToAll(explicitPct) {
         cbrBoxInput.style.backgroundColor = "#f0fdf4";
         setTimeout(() => {
             cbrBoxInput.style.borderColor = "#93c5fd";
-            cbrBoxInput.style.backgroundColor = "#ffffff";
+            cbrBoxInput.style.backgroundColor = "";
         }, 800);
     });
 
@@ -2768,9 +3188,9 @@ function resetProductOverride(merchantId, prodId) {
         if (!m.specialRates) m.specialRates = {};
         if (m.specialRates[prodId]) {
             delete m.specialRates[prodId];
-            saveState();
-            if (typeof syncToCloud === 'function') syncToCloud();
-            populateRateConfigTable(m);
+            saveState(['merchants']);
+            if (typeof syncToCloud === 'function') syncToCloud(true, ['merchants']);
+            populateRateConfigTable(m, { keepSearch: true });
         }
     }
 }
@@ -2779,60 +3199,42 @@ function saveMerchantRates() {
     const m = (state.merchants || []).find(x => x.id === editingMerchantId);
     if (!m) return;
 
-    m.globalDiscount = parseFloat(document.getElementById("rate-global-adj").value) || 0;
+    m.globalDiscount = parseFloat(document.getElementById("rate-global-adj")?.value) || 0;
     const billPctEl = document.getElementById("rate-bill-pct");
     if (billPctEl) {
         const bVal = billPctEl.value.trim(); m.billPercentage = bVal !== '' ? (parseFloat(bVal) || 0) : null;
     }
 
-    const specialRates = {};
-    document.querySelectorAll(".cp-rate").forEach(input => {
-        const id = input.getAttribute("data-id");
-        const val = parseFloat(input.value);
-        if (!isNaN(val)) {
-            if (!specialRates[id]) specialRates[id] = {};
-            specialRates[id].price = val;
+    const catDiscounts = {};
+    document.querySelectorAll(".rate-cat-adj-input").forEach(input => {
+        const cat = input.getAttribute("data-cat");
+        const raw = input.value.trim();
+        if (cat && raw !== '' && !isNaN(parseFloat(raw))) {
+            catDiscounts[cat] = parseFloat(raw);
         }
     });
-    document.querySelectorAll(".cbr-rate").forEach(input => {
-        const id = input.getAttribute("data-id");
-        const val = parseFloat(input.value);
-        if (!isNaN(val)) {
-            if (!specialRates[id]) specialRates[id] = {};
-            specialRates[id].billRate = val;
-        }
-    });
-    document.querySelectorAll(".cp-box-rate").forEach(input => {
-        const id = input.getAttribute("data-id");
-        const val = parseFloat(input.value);
-        if (!isNaN(val)) {
-            if (!specialRates[id]) specialRates[id] = {};
-            specialRates[id].boxPrice = val;
-        }
-    });
-    document.querySelectorAll(".cbr-box-rate").forEach(input => {
-        const id = input.getAttribute("data-id");
-        const val = parseFloat(input.value);
-        if (!isNaN(val)) {
-            if (!specialRates[id]) specialRates[id] = {};
-            specialRates[id].boxBillRate = val;
-        }
-    });
-    m.specialRates = specialRates;
+    m.categoryDiscounts = catDiscounts;
 
-    saveState();
-    if (typeof syncToCloud === 'function') syncToCloud();
+    const subDiscounts = {};
+    document.querySelectorAll(".rate-subcat-adj-input").forEach(input => {
+        const subKey = input.getAttribute("data-subkey");
+        const raw = input.value.trim();
+        if (subKey && raw !== '' && !isNaN(parseFloat(raw))) {
+            subDiscounts[subKey] = parseFloat(raw);
+        }
+    });
+    m.subCategoryDiscounts = subDiscounts;
+
+    m.specialRates = getRateModalUnsavedSpecialRates();
+
+    saveState(['merchants']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['merchants']);
+    populateRateConfigTable(m, { keepSearch: true });
     renderMerchantsGrid();
     if (document.getElementById("party-performance-tab") && document.getElementById("party-performance-tab").classList.contains("active")) {
         renderPartyPerformanceTab();
     }
-    const rateBadge = document.getElementById("pmodal-rate-badge");
-    if (rateBadge) {
-        const overrideCount = Object.keys(specialRates).length;
-        rateBadge.textContent = overrideCount > 0 ? `${overrideCount} set` : '';
-        rateBadge.style.display = overrideCount > 0 ? 'inline-block' : 'none';
-    }
-    alert(`Custom rates saved successfully for "${m.name}"!`);
+    alert(`Custom rates & category discounts saved successfully for "${m.name}"!`);
 }
 
 window.openRateConfigModal = openRateConfigModal;
@@ -2924,12 +3326,14 @@ function onOrderMerchantSelect() {
     const merchantId = sel ? sel.value : '';
     const m = (state.merchants || []).find(x => x.id === merchantId);
     if (!m) return;
-    const discText = m.globalDiscount > 0 ? `+${m.globalDiscount}%` : `${m.globalDiscount}%`;
+    const discText = m.globalDiscount > 0 ? `+${m.globalDiscount}%` : `${m.globalDiscount || 0}%`;
     const overrides = Object.keys(m.specialRates || {}).length;
+    const catRules = Object.keys(m.categoryDiscounts || {}).length;
+    const subRules = Object.keys(m.subCategoryDiscounts || {}).length;
     
     const statusEl = document.getElementById('order-merchant-rates-status');
     if (statusEl) {
-        statusEl.textContent = `✔ Loaded: ${m.name} | Global Adjustment: ${discText} | Custom Overrides: ${overrides} items`;
+        statusEl.textContent = `✔ Loaded: ${m.name} | Global: ${discText} | Cat: ${catRules} | Sub-Cat: ${subRules} | Custom: ${overrides} items`;
     }
     const buyerEl = document.getElementById('sheet-buyer-details');
     if (buyerEl) {
@@ -7787,6 +8191,10 @@ function checkAdminLogin() {
             if (pwdInput) pwdInput.value = '';
             renderDashboard();
             updateLiveClock();
+            if (typeof updateOfflineSyncIndicator === 'function') updateOfflineSyncIndicator();
+            if (typeof flushOfflineSyncQueue === 'function' && navigator.onLine) {
+                setTimeout(() => flushOfflineSyncQueue('login_unlock'), 300);
+            }
             return;
         } else {
             alert('Incorrect Master Admin PIN! Please try again.');
@@ -7805,6 +8213,10 @@ function checkAdminLogin() {
             }
             renderDashboard();
             updateLiveClock();
+            if (typeof updateOfflineSyncIndicator === 'function') updateOfflineSyncIndicator();
+            if (typeof flushOfflineSyncQueue === 'function' && navigator.onLine) {
+                setTimeout(() => flushOfflineSyncQueue('login_unlock'), 300);
+            }
             return;
         } else {
             alert('Incorrect Staff PIN! Please check with Admin.');
@@ -7820,6 +8232,10 @@ function checkAdminLogin() {
             if (pwdInput) pwdInput.value = '';
             renderDashboard();
             updateLiveClock();
+            if (typeof updateOfflineSyncIndicator === 'function') updateOfflineSyncIndicator();
+            if (typeof flushOfflineSyncQueue === 'function' && navigator.onLine) {
+                setTimeout(() => flushOfflineSyncQueue('login_unlock'), 300);
+            }
             return;
         } else {
             alert('Incorrect Admin PIN! Click "Forgot Admin PIN?" to recover.');
@@ -7834,6 +8250,7 @@ function adminLogout() {
     const mainApp = document.getElementById('main-app-container');
     const pwdInput = document.getElementById('admin-login-pwd');
     if (mainApp) mainApp.style.display = 'none';
+    if (typeof updateOfflineSyncIndicator === 'function') updateOfflineSyncIndicator();
     if (overlay) overlay.style.display = 'flex';
     if (pwdInput) {
         pwdInput.value = '';

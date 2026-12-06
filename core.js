@@ -455,6 +455,12 @@ let _pendingCloudSections = new Set();
 let _pendingAtomicOrders = new Map();
 let _pendingAtomicProducts = new Map();
 let _productFirebaseKeys = new Map();
+let _firebaseConnected = (typeof navigator !== 'undefined' && navigator.onLine !== false);
+let _offlineSyncQueue = [];
+let _queuedDeletedProductIds = new Set();
+let _isFlushingOfflineQueue = false;
+let _offlineQueueLoadedPromise = null;
+let _networkListenersAttached = false;
 
 function getPortalRole() {
     if (typeof window === 'undefined') return 'dealer';
@@ -476,6 +482,7 @@ window.isDealerPortal = isDealerPortal;
 const BMS_IDB_NAME = 'RabbitBathwareDB';
 const BMS_IDB_STORE = 'bms_cache';
 const BMS_IDB_KEY = 'bms_state';
+const BMS_OFFLINE_QUEUE_KEY = 'bms_offline_queue';
 
 function openBmsIDB() {
     return new Promise((resolve, reject) => {
@@ -537,6 +544,352 @@ function loadStateFromIDB() {
     }).catch(() => null);
 }
 window.loadStateFromIDB = loadStateFromIDB;
+
+function saveOfflineQueueToIDB() {
+    if (isDealerPortal()) return Promise.resolve(false);
+    return openBmsIDB().then(db => {
+        return new Promise((resolve) => {
+            try {
+                const clone = JSON.parse(JSON.stringify(_offlineSyncQueue || []));
+                const tx = db.transaction(BMS_IDB_STORE, 'readwrite');
+                const store = tx.objectStore(BMS_IDB_STORE);
+                store.put(clone, BMS_OFFLINE_QUEUE_KEY);
+                tx.oncomplete = () => resolve(true);
+                tx.onerror = () => resolve(false);
+            } catch (e) {
+                resolve(false);
+            }
+        });
+    }).catch(() => false);
+}
+
+function hydrateQueuedProductGuards() {
+    _queuedDeletedProductIds.clear();
+    (_offlineSyncQueue || []).forEach(op => {
+        if (!op) return;
+        if (op.type === 'save_product' && op.prodId && op.payload) {
+            _pendingAtomicProducts.set(op.prodId, { prod: op.payload, ts: op.ts || Date.now() });
+        } else if (op.type === 'delete_product' && op.prodId) {
+            _queuedDeletedProductIds.add(op.prodId);
+            _pendingAtomicProducts.delete(op.prodId);
+        }
+    });
+    if ((_offlineSyncQueue || []).length > 0) {
+        const role = getPortalRole();
+        if (role === 'admin' || role === 'master_admin') {
+            _localAdminWriteOccurred = true;
+        }
+    }
+}
+
+function loadOfflineQueueFromIDB() {
+    if (_offlineQueueLoadedPromise) return _offlineQueueLoadedPromise;
+    if (isDealerPortal()) {
+        _offlineQueueLoadedPromise = Promise.resolve([]);
+        return _offlineQueueLoadedPromise;
+    }
+    _offlineQueueLoadedPromise = openBmsIDB().then(db => {
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(BMS_IDB_STORE, 'readonly');
+                const store = tx.objectStore(BMS_IDB_STORE);
+                const req = store.get(BMS_OFFLINE_QUEUE_KEY);
+                req.onsuccess = () => {
+                    const list = Array.isArray(req.result) ? req.result.filter(Boolean) : [];
+                    // Merge any ops already queued during synchronous boot before IDB resolved
+                    if (_offlineSyncQueue.length > 0) {
+                        const existingIds = new Set(_offlineSyncQueue.map(x => x && x.opId));
+                        list.forEach(oldOp => {
+                            if (oldOp && !existingIds.has(oldOp.opId)) {
+                                _offlineSyncQueue.unshift(oldOp);
+                            }
+                        });
+                    } else {
+                        _offlineSyncQueue = list;
+                    }
+                    hydrateQueuedProductGuards();
+                    updateOfflineSyncIndicator();
+                    resolve(_offlineSyncQueue);
+                };
+                req.onerror = () => resolve(_offlineSyncQueue);
+            } catch (e) {
+                resolve(_offlineSyncQueue);
+            }
+        });
+    }).catch(() => _offlineSyncQueue);
+    return _offlineQueueLoadedPromise;
+}
+
+function _runWithTimeout(promise, ms = 4000) {
+    return new Promise((resolve, reject) => {
+        let done = false;
+        const timer = setTimeout(() => {
+            if (!done) {
+                done = true;
+                reject(new Error('CLOUD_TIMEOUT'));
+            }
+        }, ms);
+        Promise.resolve(promise).then(val => {
+            if (!done) { done = true; clearTimeout(timer); resolve(val); }
+        }).catch(err => {
+            if (!done) { done = true; clearTimeout(timer); reject(err); }
+        });
+    });
+}
+
+function enqueueOfflineOp(op) {
+    if (!op || !op.type || isDealerPortal()) return;
+    const role = getPortalRole();
+    if (role !== 'admin' && role !== 'master_admin') return;
+
+    const entry = {
+        opId: 'op-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        type: op.type,
+        prodId: op.prodId || null,
+        payload: op.payload ? JSON.parse(JSON.stringify(op.payload)) : {},
+        ts: op.ts || Date.now()
+    };
+
+    if (entry.prodId && (entry.type === 'save_product' || entry.type === 'delete_product')) {
+        _offlineSyncQueue = _offlineSyncQueue.filter(q => !(q && q.prodId === entry.prodId));
+        _offlineSyncQueue.push(entry);
+    } else if (entry.prodId && entry.type === 'patch_product') {
+        const existingSave = _offlineSyncQueue.find(q => q && q.prodId === entry.prodId && q.type === 'save_product');
+        const existingPatch = _offlineSyncQueue.find(q => q && q.prodId === entry.prodId && q.type === 'patch_product');
+        if (existingSave && existingSave.payload) {
+            Object.assign(existingSave.payload, entry.payload);
+            existingSave.ts = entry.ts;
+        } else if (existingPatch && existingPatch.payload) {
+            Object.assign(existingPatch.payload, entry.payload);
+            existingPatch.ts = entry.ts;
+        } else {
+            _offlineSyncQueue.push(entry);
+        }
+    } else if (entry.type === 'save_sections') {
+        const secs = (entry.payload && Array.isArray(entry.payload.sections)) ? entry.payload.sections : [];
+        const newData = (entry.payload && entry.payload.sectionData && typeof entry.payload.sectionData === 'object') ? entry.payload.sectionData : {};
+        const existingSecOp = _offlineSyncQueue.find(q => q && q.type === 'save_sections');
+        if (existingSecOp) {
+            const oldSecs = (existingSecOp.payload && Array.isArray(existingSecOp.payload.sections)) ? existingSecOp.payload.sections : [];
+            const oldData = (existingSecOp.payload && existingSecOp.payload.sectionData && typeof existingSecOp.payload.sectionData === 'object') ? existingSecOp.payload.sectionData : {};
+            const mergedData = Object.assign({}, oldData, newData);
+            if (oldSecs.length === 0 || secs.length === 0) {
+                existingSecOp.payload = { sections: [], sectionData: mergedData };
+            } else {
+                existingSecOp.payload = { sections: Array.from(new Set([...oldSecs, ...secs])), sectionData: mergedData };
+            }
+            existingSecOp.ts = entry.ts;
+        } else {
+            _offlineSyncQueue.push(entry);
+        }
+    } else {
+        _offlineSyncQueue.push(entry);
+    }
+
+    hydrateQueuedProductGuards();
+    saveOfflineQueueToIDB();
+    updateOfflineSyncIndicator();
+}
+
+function removeOfflineProductOp(prodId) {
+    if (!prodId) return;
+    const before = _offlineSyncQueue.length;
+    _offlineSyncQueue = _offlineSyncQueue.filter(q => !(q && q.prodId === prodId));
+    if (_offlineSyncQueue.length !== before) {
+        hydrateQueuedProductGuards();
+        saveOfflineQueueToIDB();
+        updateOfflineSyncIndicator();
+    }
+}
+
+function updateOfflineSyncIndicator() {
+    if (typeof document === 'undefined') return;
+    const role = getPortalRole();
+    if (role !== 'admin' && role !== 'master_admin') return;
+
+    const pendingCount = _offlineSyncQueue.length;
+    const isOnline = (typeof navigator === 'undefined' || navigator.onLine !== false) && _firebaseConnected;
+
+    const sidebarStatus = document.querySelector('.sidebar-footer .status-indicator');
+    if (sidebarStatus) {
+        if (_isFlushingOfflineQueue) {
+            sidebarStatus.innerHTML = `<span class="dot" style="background:#3b82f6;"></span> Syncing (${pendingCount})...`;
+        } else if (pendingCount > 0) {
+            sidebarStatus.innerHTML = `<span class="dot" style="background:#f59e0b;"></span> ${pendingCount} Pending Sync`;
+        } else if (isOnline) {
+            sidebarStatus.innerHTML = `<span class="dot green"></span> Live Synced`;
+        } else {
+            sidebarStatus.innerHTML = `<span class="dot" style="background:#ef4444;"></span> Offline Ready`;
+        }
+    }
+
+    const appEl = document.getElementById('main-app-container');
+    if (!appEl) return;
+
+    const topActions = document.querySelector('.top-nav .top-actions');
+    let pill = document.getElementById('bms-sync-status-pill');
+    if (!pill) {
+        pill = document.createElement('div');
+        pill.id = 'bms-sync-status-pill';
+        if (topActions) {
+            topActions.insertBefore(pill, topActions.firstChild);
+        } else {
+            document.body.appendChild(pill);
+        }
+    } else if (topActions && pill.parentElement !== topActions) {
+        topActions.insertBefore(pill, topActions.firstChild);
+    }
+
+    if (topActions) {
+        pill.style.cssText = 'position:static; display:inline-flex; align-items:center; gap:6px; padding:0.32rem 0.7rem; border-radius:9999px; font-family:Outfit,sans-serif; font-size:0.74rem; font-weight:700; border:1px solid transparent; flex-shrink:0; white-space:nowrap; transition:all 0.2s;';
+    } else {
+        pill.style.cssText = 'position:fixed; bottom:14px; left:14px; z-index:9990; display:flex; align-items:center; gap:8px; padding:0.38rem 0.8rem; border-radius:9999px; font-family:Outfit,sans-serif; font-size:0.76rem; font-weight:700; box-shadow:0 4px 14px rgba(15,23,42,0.14); border:1px solid transparent; transition:all 0.2s;';
+    }
+
+    if (appEl.style.display === 'none') {
+        pill.style.display = 'none';
+        return;
+    }
+    pill.style.display = topActions ? 'inline-flex' : 'flex';
+
+    if (_isFlushingOfflineQueue) {
+        pill.style.background = '#eff6ff';
+        pill.style.color = '#1d4ed8';
+        pill.style.borderColor = '#93c5fd';
+        pill.innerHTML = `<i class="fa-solid fa-rotate fa-spin"></i> <span>Syncing ${pendingCount} update(s)...</span>`;
+    } else if (pendingCount > 0) {
+        pill.style.background = '#fef3c7';
+        pill.style.color = '#92400e';
+        pill.style.borderColor = '#f59e0b';
+        const syncBtnHtml = isOnline
+            ? `<button type="button" onclick="flushOfflineSyncQueue()" style="background:#d97706; color:#fff; border:none; border-radius:999px; padding:2px 9px; font-size:0.7rem; font-weight:800; cursor:pointer;">Sync Now</button>`
+            : `<span style="font-size:0.68rem; opacity:0.85;">(નેટ આવતા Sync થશે)</span>`;
+        pill.innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i> <span>Offline Pending: ${pendingCount}</span> ${syncBtnHtml}`;
+    } else if (!isOnline) {
+        pill.style.background = '#fef2f2';
+        pill.style.color = '#b91c1c';
+        pill.style.borderColor = '#fca5a5';
+        pill.innerHTML = `<i class="fa-solid fa-wifi"></i> <span>Offline Mode (Local Save ચાલુ)</span>`;
+    } else {
+        pill.style.background = '#f0fdf4';
+        pill.style.color = '#15803d';
+        pill.style.borderColor = '#86efac';
+        pill.innerHTML = `<i class="fa-solid fa-circle-check"></i> <span>Live Cloud Synced</span>`;
+    }
+}
+window.updateOfflineSyncIndicator = updateOfflineSyncIndicator;
+
+async function flushOfflineSyncQueue() {
+    if (isDealerPortal() || _isFlushingOfflineQueue) return false;
+    const role = getPortalRole();
+    if (role !== 'admin' && role !== 'master_admin') return false;
+
+    await loadOfflineQueueFromIDB();
+    if (_offlineSyncQueue.length === 0) {
+        updateOfflineSyncIndicator();
+        return true;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        updateOfflineSyncIndicator();
+        return false;
+    }
+    if (!_firebaseInitialized || !window.firebaseDB) {
+        if (typeof initFirebaseSync === 'function') initFirebaseSync();
+    }
+    if (!_firebaseInitialized || !window.firebaseDB || !_firebaseConnected) {
+        updateOfflineSyncIndicator();
+        return false;
+    }
+
+    _isFlushingOfflineQueue = true;
+    updateOfflineSyncIndicator();
+    let syncedCount = 0;
+
+    try {
+        const snapshotQueue = [..._offlineSyncQueue];
+        for (const op of snapshotQueue) {
+            if (!op) continue;
+            if ((typeof navigator !== 'undefined' && navigator.onLine === false) || !_firebaseConnected) break;
+
+            if (op.type === 'save_product' && op.prodId && op.payload) {
+                const cleanProd = JSON.parse(JSON.stringify(op.payload));
+                const fbKey = _productFirebaseKeys.get(op.prodId) || op.prodId;
+                _productFirebaseKeys.set(op.prodId, fbKey);
+                await _runWithTimeout(window.firebaseDB.ref(`bms_state/products/${fbKey}`).set(cleanProd), 6000);
+                if (Array.isArray(state.deletedProductIds)) {
+                    await _runWithTimeout(window.firebaseDB.ref("bms_state/deletedProductIds").set(JSON.parse(JSON.stringify(state.deletedProductIds))), 4000).catch(() => {});
+                }
+                _offlineSyncQueue = _offlineSyncQueue.filter(q => q && q.opId !== op.opId);
+                syncedCount++;
+                await saveOfflineQueueToIDB();
+            } else if (op.type === 'patch_product' && op.prodId && op.payload) {
+                const cleanPatch = JSON.parse(JSON.stringify(op.payload));
+                const fbKey = _productFirebaseKeys.get(op.prodId);
+                if (fbKey) {
+                    await _runWithTimeout(window.firebaseDB.ref(`bms_state/products/${fbKey}`).update(cleanPatch), 5000);
+                } else {
+                    const p = (state.products || []).find(x => x && x.id === op.prodId);
+                    if (p) {
+                        const cleanProd = JSON.parse(JSON.stringify(p));
+                        await _runWithTimeout(window.firebaseDB.ref(`bms_state/products/${op.prodId}`).set(cleanProd), 6000);
+                        _productFirebaseKeys.set(op.prodId, op.prodId);
+                    }
+                }
+                _offlineSyncQueue = _offlineSyncQueue.filter(q => q && q.opId !== op.opId);
+                syncedCount++;
+                await saveOfflineQueueToIDB();
+            } else if (op.type === 'delete_product' && op.prodId) {
+                await _runWithTimeout(window.firebaseDB.ref("bms_state/deletedProductIds").set(JSON.parse(JSON.stringify(state.deletedProductIds || []))), 4000);
+                const fbKey = _productFirebaseKeys.get(op.prodId);
+                _productFirebaseKeys.delete(op.prodId);
+                if (fbKey) {
+                    await _runWithTimeout(window.firebaseDB.ref(`bms_state/products/${fbKey}`).remove(), 5000);
+                }
+                if (fbKey !== op.prodId) {
+                    window.firebaseDB.ref(`bms_state/products/${op.prodId}`).remove().catch(() => {});
+                }
+                _offlineSyncQueue = _offlineSyncQueue.filter(q => q && q.opId !== op.opId);
+                syncedCount++;
+                await saveOfflineQueueToIDB();
+            } else if (op.type === 'save_sections') {
+                const secs = (op.payload && Array.isArray(op.payload.sections)) ? op.payload.sections : [];
+                const secData = (op.payload && op.payload.sectionData && typeof op.payload.sectionData === 'object') ? op.payload.sectionData : {};
+                const explicitNonProdKeys = secs.filter(s => s && s !== 'products');
+                if (explicitNonProdKeys.length > 0 && Object.keys(secData).length > 0) {
+                    for (const sec of explicitNonProdKeys) {
+                        const val = secData[sec] !== undefined ? secData[sec] : (state ? state[sec] : undefined);
+                        if (val !== undefined) {
+                            if (state) state[sec] = JSON.parse(JSON.stringify(val));
+                            await _runWithTimeout(window.firebaseDB.ref(`bms_state/${sec}`).set(JSON.parse(JSON.stringify(val))), 6000);
+                        }
+                    }
+                    if (state) saveStateToIDB(state);
+                    _offlineSyncQueue = _offlineSyncQueue.filter(q => q && q.opId !== op.opId);
+                    syncedCount++;
+                    await saveOfflineQueueToIDB();
+                } else if (_hasLoadedFromCloud) {
+                    pushSectionsToFirebase(secs, true);
+                    _offlineSyncQueue = _offlineSyncQueue.filter(q => q && q.opId !== op.opId);
+                    syncedCount++;
+                    await saveOfflineQueueToIDB();
+                }
+            }
+        }
+        if (syncedCount > 0) {
+            hydrateQueuedProductGuards();
+            showCloudSyncToast(`<i class="fa-solid fa-circle-check"></i> ${syncedCount} Offline ફેરફાર Live Cloud પર Sync થઈ ગયા!`, 'success');
+        }
+        return _offlineSyncQueue.length === 0;
+    } catch (err) {
+        console.warn("Offline queue flush paused (will auto-retry when connected):", err);
+        return false;
+    } finally {
+        _isFlushingOfflineQueue = false;
+        updateOfflineSyncIndicator();
+    }
+}
+window.flushOfflineSyncQueue = flushOfflineSyncQueue;
 
 function normalizeLoadedState(targetState) {
     if (!targetState) return;
@@ -821,6 +1174,31 @@ function initFirebaseSync() {
         _firebaseListenerAttached = true;
         console.log("Firebase Realtime Cloud Database connected successfully! (rabbitbathware-d9d1b)");
 
+        if (!_networkListenersAttached && typeof window !== 'undefined') {
+            _networkListenersAttached = true;
+            window.addEventListener('online', () => {
+                updateOfflineSyncIndicator();
+                setTimeout(() => {
+                    if (typeof flushOfflineSyncQueue === 'function') flushOfflineSyncQueue();
+                }, 700);
+            });
+            window.addEventListener('offline', () => {
+                _firebaseConnected = false;
+                updateOfflineSyncIndicator();
+            });
+        }
+
+        // Monitor live Firebase RTDB connection state & auto-flush any offline queue when reconnected
+        window.firebaseDB.ref(".info/connected").on("value", (connSnap) => {
+            _firebaseConnected = (connSnap && connSnap.val() === true);
+            updateOfflineSyncIndicator();
+            if (_firebaseConnected && !isDealerPortal()) {
+                setTimeout(() => {
+                    if (typeof flushOfflineSyncQueue === 'function') flushOfflineSyncQueue();
+                }, 400);
+            }
+        });
+
         // Realtime Listener across all branches & devices
         window.firebaseDB.ref("bms_state").on("value", (snapshot) => {
             const remoteVal = snapshot.val();
@@ -840,6 +1218,10 @@ function initFirebaseSync() {
                     state.homeBanners = Object.values(state.homeBanners);
                 }
 
+                if (remoteVal.deletedProductIds && !Array.isArray(remoteVal.deletedProductIds) && typeof remoteVal.deletedProductIds === 'object') {
+                    remoteVal.deletedProductIds = Object.values(remoteVal.deletedProductIds).filter(Boolean);
+                }
+
                 // Track & merge tombstones so permanently deleted items are NEVER resurrected
                 const remoteDeletedMerchants = Array.isArray(remoteVal.deletedMerchantIds) ? remoteVal.deletedMerchantIds : [];
                 const localDeletedMerchants = (!isReadOnlyCatalogRole && _localAdminWriteOccurred && state && Array.isArray(state.deletedMerchantIds)) ? state.deletedMerchantIds : [];
@@ -853,7 +1235,9 @@ function initFirebaseSync() {
 
                 const remoteDeletedProducts = Array.isArray(remoteVal.deletedProductIds) ? remoteVal.deletedProductIds : [];
                 const localDeletedProducts = (!isReadOnlyCatalogRole && _localAdminWriteOccurred && state && Array.isArray(state.deletedProductIds)) ? state.deletedProductIds : [];
-                const allDeletedProducts = Array.from(new Set([...remoteDeletedProducts, ...localDeletedProducts]));
+                const queuedDeletedProducts = (!isReadOnlyCatalogRole && _queuedDeletedProductIds.size > 0) ? Array.from(_queuedDeletedProductIds) : [];
+                const allDeletedProducts = Array.from(new Set([...remoteDeletedProducts, ...localDeletedProducts, ...queuedDeletedProducts]))
+                    .filter(did => !_pendingAtomicProducts.has(did));
                 remoteVal.deletedProductIds = allDeletedProducts;
 
                 const remoteDeletedOrders = Array.isArray(remoteVal.deletedOrderIds) ? remoteVal.deletedOrderIds : [];
@@ -871,9 +1255,6 @@ function initFirebaseSync() {
                     if (!Array.isArray(remoteVal.products)) {
                         remoteVal.products = Object.values(remoteVal.products).filter(Boolean);
                     }
-                }
-                if (remoteVal.deletedProductIds && !Array.isArray(remoteVal.deletedProductIds) && typeof remoteVal.deletedProductIds === 'object') {
-                    remoteVal.deletedProductIds = Object.values(remoteVal.deletedProductIds).filter(Boolean);
                 }
 
                 // Strip any deleted items from remoteVal
@@ -1024,6 +1405,23 @@ function initFirebaseSync() {
                 if (hasLocalAdditions && !isReadOnlyCatalogRole) {
                     console.log("Admin offline/reconciled updates merged with cloud state, syncing back...");
                     debouncedCloudPush();
+                }
+
+                // Preserve any offline-queued section edits before rendering
+                if (!isReadOnlyCatalogRole && _offlineSyncQueue.length > 0) {
+                    _offlineSyncQueue.forEach(q => {
+                        if (q && q.type === 'save_sections' && q.payload && q.payload.sectionData) {
+                            Object.entries(q.payload.sectionData).forEach(([sec, val]) => {
+                                if (sec && sec !== 'products' && val !== undefined) {
+                                    state[sec] = JSON.parse(JSON.stringify(val));
+                                }
+                            });
+                        }
+                    });
+                    saveStateToIDB(state);
+                    if (_firebaseConnected && typeof flushOfflineSyncQueue === 'function') {
+                        setTimeout(() => flushOfflineSyncQueue(), 250);
+                    }
                 }
 
                 // Dispatch event across tabs and portals
@@ -1191,7 +1589,7 @@ function showCloudSyncToast(msg, type = 'info') {
 }
 window.showCloudSyncToast = showCloudSyncToast;
 
-// Atomic Per-Product Cloud Helpers (Prevents multi-MB full-catalog overwrites & race losses)
+// Atomic Per-Product Cloud Helpers (With Offline Auto-Sync Queue + Timeout Protection)
 async function cloudSaveProduct(prod) {
     if (!prod || !prod.id || isDealerPortal()) return false;
     const role = getPortalRole();
@@ -1210,6 +1608,7 @@ async function cloudSaveProduct(prod) {
     if (Array.isArray(state.deletedProductIds)) {
         state.deletedProductIds = state.deletedProductIds.filter(did => did !== cleanProd.id);
     }
+    _queuedDeletedProductIds.delete(cleanProd.id);
     _pendingAtomicProducts.set(cleanProd.id, { prod: cleanProd, ts: cleanProd.updatedAt });
     window.state = state;
     saveStateToIDB(state);
@@ -1218,23 +1617,31 @@ async function cloudSaveProduct(prod) {
     if (!_firebaseInitialized || !window.firebaseDB) {
         if (typeof initFirebaseSync === 'function') initFirebaseSync();
     }
-    if (!_firebaseInitialized || !window.firebaseDB) return false;
+
+    const isOfflineNow = (typeof navigator !== 'undefined' && navigator.onLine === false) || !_firebaseInitialized || !window.firebaseDB || !_firebaseConnected;
+    if (isOfflineNow) {
+        enqueueOfflineOp({ type: 'save_product', prodId: cleanProd.id, payload: cleanProd, ts: cleanProd.updatedAt });
+        showCloudSyncToast('<i class="fa-solid fa-floppy-disk"></i> Offline Saved — Net આવતા જ Auto-Sync થશે!', 'info');
+        return 'queued';
+    }
 
     const fbKey = _productFirebaseKeys.get(cleanProd.id) || cleanProd.id;
     _productFirebaseKeys.set(cleanProd.id, fbKey);
 
     showCloudSyncToast('<i class="fa-solid fa-cloud-arrow-up fa-spin"></i> Saving product to Live Cloud...', 'loading');
     try {
-        await window.firebaseDB.ref(`bms_state/products/${fbKey}`).set(cleanProd);
+        await _runWithTimeout(window.firebaseDB.ref(`bms_state/products/${fbKey}`).set(cleanProd), 4500);
         if (Array.isArray(state.deletedProductIds)) {
             window.firebaseDB.ref("bms_state/deletedProductIds").set(JSON.parse(JSON.stringify(state.deletedProductIds))).catch(() => {});
         }
-        showCloudSyncToast('<i class="fa-solid fa-circle-check"></i> Saved & Synced Live!', 'success');
-        return true;
+        removeOfflineProductOp(cleanProd.id);
+        showCloudSyncToast('<i class="fa-solid fa-circle-check"></i> Saved &amp; Synced Live!', 'success');
+        return 'live';
     } catch (err) {
-        console.error("Atomic product save error:", err);
-        showCloudSyncToast('<i class="fa-solid fa-triangle-exclamation"></i> Cloud sync failed — check internet!', 'error');
-        return false;
+        console.warn("Atomic product save queued offline:", err);
+        enqueueOfflineOp({ type: 'save_product', prodId: cleanProd.id, payload: cleanProd, ts: cleanProd.updatedAt });
+        showCloudSyncToast('<i class="fa-solid fa-floppy-disk"></i> Net ધીમું/બંધ છે — Local સેવ થયું (Auto-Sync થશે)', 'info');
+        return 'queued';
     }
 }
 window.cloudSaveProduct = cloudSaveProduct;
@@ -1259,19 +1666,28 @@ async function cloudPatchProduct(prodId, patchObj) {
     if (!_firebaseInitialized || !window.firebaseDB) {
         if (typeof initFirebaseSync === 'function') initFirebaseSync();
     }
-    if (!_firebaseInitialized || !window.firebaseDB) return false;
+
+    const isOfflineNow = (typeof navigator !== 'undefined' && navigator.onLine === false) || !_firebaseInitialized || !window.firebaseDB || !_firebaseConnected;
+    if (isOfflineNow) {
+        enqueueOfflineOp({ type: 'patch_product', prodId, payload: cleanPatch, ts: cleanPatch.updatedAt });
+        showCloudSyncToast('<i class="fa-solid fa-floppy-disk"></i> Offline Updated — Net આવતા જ Auto-Sync થશે!', 'info');
+        return 'queued';
+    }
 
     const fbKey = _productFirebaseKeys.get(prodId);
     if (!fbKey) {
         return p ? cloudSaveProduct(p) : false;
     }
     try {
-        await window.firebaseDB.ref(`bms_state/products/${fbKey}`).update(cleanPatch);
+        await _runWithTimeout(window.firebaseDB.ref(`bms_state/products/${fbKey}`).update(cleanPatch), 3500);
+        removeOfflineProductOp(prodId);
         showCloudSyncToast('<i class="fa-solid fa-circle-check"></i> Updated Live!', 'success');
-        return true;
+        return 'live';
     } catch (err) {
-        console.warn("Atomic product patch failed, trying full product save:", err);
-        return p ? cloudSaveProduct(p) : false;
+        console.warn("Atomic product patch queued offline:", err);
+        enqueueOfflineOp({ type: 'patch_product', prodId, payload: cleanPatch, ts: cleanPatch.updatedAt });
+        showCloudSyncToast('<i class="fa-solid fa-floppy-disk"></i> Offline Updated — Net આવતા જ Auto-Sync થશે!', 'info');
+        return 'queued';
     }
 }
 window.cloudPatchProduct = cloudPatchProduct;
@@ -1284,6 +1700,7 @@ async function cloudDeleteProduct(prodId) {
     }
 
     _pendingAtomicProducts.delete(prodId);
+    _queuedDeletedProductIds.add(prodId);
     if (!state.deletedProductIds) state.deletedProductIds = [];
     if (!state.deletedProductIds.includes(prodId)) state.deletedProductIds.push(prodId);
     state.products = (state.products || []).filter(p => p && p.id !== prodId);
@@ -1294,23 +1711,32 @@ async function cloudDeleteProduct(prodId) {
     if (!_firebaseInitialized || !window.firebaseDB) {
         if (typeof initFirebaseSync === 'function') initFirebaseSync();
     }
-    if (!_firebaseInitialized || !window.firebaseDB) return false;
+
+    const isOfflineNow = (typeof navigator !== 'undefined' && navigator.onLine === false) || !_firebaseInitialized || !window.firebaseDB || !_firebaseConnected;
+    if (isOfflineNow) {
+        enqueueOfflineOp({ type: 'delete_product', prodId, payload: { deletedAt: Date.now() }, ts: Date.now() });
+        showCloudSyncToast('<i class="fa-solid fa-trash-can"></i> Offline Deleted — Net આવતા જ Cloud થી હટશે!', 'info');
+        return 'queued';
+    }
 
     const fbKey = _productFirebaseKeys.get(prodId);
     _productFirebaseKeys.delete(prodId);
     try {
-        await window.firebaseDB.ref("bms_state/deletedProductIds").set(JSON.parse(JSON.stringify(state.deletedProductIds)));
+        await _runWithTimeout(window.firebaseDB.ref("bms_state/deletedProductIds").set(JSON.parse(JSON.stringify(state.deletedProductIds))), 3500);
         if (fbKey) {
-            await window.firebaseDB.ref(`bms_state/products/${fbKey}`).remove();
+            await _runWithTimeout(window.firebaseDB.ref(`bms_state/products/${fbKey}`).remove(), 3500);
         }
         if (fbKey !== prodId) {
             window.firebaseDB.ref(`bms_state/products/${prodId}`).remove().catch(() => {});
         }
+        removeOfflineProductOp(prodId);
         showCloudSyncToast('<i class="fa-solid fa-trash-can"></i> Product Deleted Live!', 'success');
-        return true;
+        return 'live';
     } catch (err) {
-        console.warn("Atomic product delete error:", err);
-        return false;
+        console.warn("Atomic product delete queued offline:", err);
+        enqueueOfflineOp({ type: 'delete_product', prodId, payload: { deletedAt: Date.now() }, ts: Date.now() });
+        showCloudSyncToast('<i class="fa-solid fa-trash-can"></i> Offline Deleted — Auto-Sync થશે!', 'info');
+        return 'queued';
     }
 }
 window.cloudDeleteProduct = cloudDeleteProduct;
@@ -1334,8 +1760,8 @@ function cloudRecordActivity(entry) {
 }
 window.cloudRecordActivity = cloudRecordActivity;
 
-function pushSectionsToFirebase(sectionsArr = []) {
-    if (_isSyncingFromRemote || !_firebaseInitialized || !window.firebaseDB) return;
+function pushSectionsToFirebase(sectionsArr = [], fromFlush = false) {
+    if (_isSyncingFromRemote) return;
     const role = getPortalRole();
 
     // RULE 1: Dealer Portal NEVER overwrites bms_state or products/merchants/ledger!
@@ -1344,8 +1770,27 @@ function pushSectionsToFirebase(sectionsArr = []) {
         return;
     }
 
-    // RULE 2: Do not push un-synced pre-load cache over Firebase
-    if (!_hasLoadedFromCloud) {
+    // Queue non-product admin edits if offline or waiting for initial cloud load
+    const isOfflineNow = (typeof navigator !== 'undefined' && navigator.onLine === false) || !_firebaseInitialized || !window.firebaseDB || !_firebaseConnected;
+    if ((role === 'admin' || role === 'master_admin') && (!fromFlush && (isOfflineNow || !_hasLoadedFromCloud))) {
+        const queuedSecs = (Array.isArray(sectionsArr) && sectionsArr.length > 0)
+            ? Array.from(new Set(sectionsArr))
+            : Array.from(_pendingCloudSections);
+        _pendingCloudSections.clear();
+        const sectionData = {};
+        const snapKeys = queuedSecs.length > 0
+            ? queuedSecs.filter(k => k && k !== 'products')
+            : ['categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta', 'merchants', 'ledger', 'offers', 'settings', 'homeBanners', 'homeCategoryCards'];
+        snapKeys.forEach(k => {
+            if (state && state[k] !== undefined) {
+                sectionData[k] = JSON.parse(JSON.stringify(state[k]));
+            }
+        });
+        enqueueOfflineOp({ type: 'save_sections', payload: { sections: queuedSecs.length > 0 ? queuedSecs : snapKeys, sectionData }, ts: Date.now() });
+        return;
+    }
+
+    if (!_firebaseInitialized || !window.firebaseDB || !_hasLoadedFromCloud) {
         return;
     }
 
@@ -1500,7 +1945,8 @@ function loadState() {
     invalidatePerformanceCache();
 
     window.state = state;
-    // Hydrate full 7.92MB+ cached state from IndexedDB (~20ms) and connect live Firebase listener
+    // Hydrate full cached state & persistent offline sync queue from IndexedDB, then connect Firebase listener
+    loadOfflineQueueFromIDB();
     hydrateFromIDBOnBoot();
     initFirebaseSync();
 }
@@ -1994,9 +2440,105 @@ function fmtCur(num) {
     return '₹' + Number(num).toLocaleString('en-IN');
 }
 
-// Pricing calculation based on active merchant and standard/special rates
+// Normalize Sub-Category Rule Key across category aliases
+function getMerchantSubCatKey(catName, subCatName) {
+    const normCat = (typeof normalizeCategoryName === 'function')
+        ? normalizeCategoryName(catName || '')
+        : String(catName || '').trim();
+    const cleanSub = String(subCatName || '').trim();
+    return `${normCat}::${cleanSub}`;
+}
+window.getMerchantSubCatKey = getMerchantSubCatKey;
+
+// 4-Tier Adjustment Lookup (Priority 2: Sub-Category -> Priority 3: Category -> Priority 4: Global %)
+function getMerchantAdjustmentForProduct(merchant, product) {
+    if (!merchant || !product) return { pct: 0, sourceLevel: 'base', sourceLabel: 'Base Rate' };
+
+    const rawCat = String(product.category || '').trim();
+    const normCat = (typeof normalizeCategoryName === 'function') ? normalizeCategoryName(rawCat) : rawCat;
+    const rawSub = String(product.subcategory || product.subCategory || '').trim();
+
+    // 2. Sub-Category % override
+    if (rawSub && merchant.subCategoryDiscounts && typeof merchant.subCategoryDiscounts === 'object') {
+        const keysToTry = [
+            `${rawCat}::${rawSub}`,
+            `${normCat}::${rawSub}`
+        ];
+        for (let i = 0; i < keysToTry.length; i++) {
+            const val = parseFloat(merchant.subCategoryDiscounts[keysToTry[i]]);
+            if (!isNaN(val) && merchant.subCategoryDiscounts[keysToTry[i]] !== '' && merchant.subCategoryDiscounts[keysToTry[i]] !== null) {
+                return {
+                    pct: val,
+                    sourceLevel: 'sub',
+                    sourceLabel: `Sub-Cat ${val > 0 ? '+' : ''}${val}%`
+                };
+            }
+        }
+        // Case-insensitive fallback match on normalized category + subcategory
+        const targetNormLow = `${normCat}::${rawSub}`.toLowerCase();
+        const foundSubEntry = Object.entries(merchant.subCategoryDiscounts).find(([k, v]) => {
+            if (v === '' || v === null || v === undefined || isNaN(parseFloat(v))) return false;
+            const parts = String(k).split('::');
+            const kCat = (typeof normalizeCategoryName === 'function') ? normalizeCategoryName(parts[0] || '') : (parts[0] || '').trim();
+            const kSub = (parts[1] || '').trim();
+            return `${kCat}::${kSub}`.toLowerCase() === targetNormLow;
+        });
+        if (foundSubEntry) {
+            const val = parseFloat(foundSubEntry[1]);
+            return {
+                pct: val,
+                sourceLevel: 'sub',
+                sourceLabel: `Sub-Cat ${val > 0 ? '+' : ''}${val}%`
+            };
+        }
+    }
+
+    // 3. Category % override
+    if (rawCat && merchant.categoryDiscounts && typeof merchant.categoryDiscounts === 'object') {
+        const catKeysToTry = [rawCat, normCat];
+        for (let i = 0; i < catKeysToTry.length; i++) {
+            const val = parseFloat(merchant.categoryDiscounts[catKeysToTry[i]]);
+            if (!isNaN(val) && merchant.categoryDiscounts[catKeysToTry[i]] !== '' && merchant.categoryDiscounts[catKeysToTry[i]] !== null) {
+                return {
+                    pct: val,
+                    sourceLevel: 'cat',
+                    sourceLabel: `Category ${val > 0 ? '+' : ''}${val}%`
+                };
+            }
+        }
+        const normLow = normCat.toLowerCase();
+        const foundCatEntry = Object.entries(merchant.categoryDiscounts).find(([k, v]) => {
+            if (v === '' || v === null || v === undefined || isNaN(parseFloat(v))) return false;
+            const kCat = (typeof normalizeCategoryName === 'function') ? normalizeCategoryName(k) : String(k).trim();
+            return kCat.toLowerCase() === normLow;
+        });
+        if (foundCatEntry) {
+            const val = parseFloat(foundCatEntry[1]);
+            return {
+                pct: val,
+                sourceLevel: 'cat',
+                sourceLabel: `Category ${val > 0 ? '+' : ''}${val}%`
+            };
+        }
+    }
+
+    // 4. Global % fallback
+    const gPct = parseFloat(merchant.globalDiscount);
+    if (!isNaN(gPct) && gPct !== 0) {
+        return {
+            pct: gPct,
+            sourceLevel: 'global',
+            sourceLabel: `Global ${gPct > 0 ? '+' : ''}${gPct}%`
+        };
+    }
+
+    return { pct: 0, sourceLevel: 'base', sourceLabel: 'Base Rate' };
+}
+window.getMerchantAdjustmentForProduct = getMerchantAdjustmentForProduct;
+
+// Pricing calculation based on active merchant and 4-tier hierarchy (Custom -> Sub-Cat -> Category -> Global)
 function getMerchantPricing(merchant, product, unit = 'pcs', variantId = null) {
-    if (!product) return { price: 0, billRate: 0, pcsPrice: 0, pcsBillRate: 0, boxPrice: 0, boxBillRate: 0, unit: 'pcs', variantId: null };
+    if (!product) return { price: 0, billRate: 0, pcsPrice: 0, pcsBillRate: 0, boxPrice: 0, boxBillRate: 0, unit: 'pcs', variantId: null, sourceLevel: 'base', sourceLabel: 'Base Rate', adjPct: 0 };
     
     let basePrice = product.price !== undefined ? product.price : (product.basePrice || 0);
     let billRate = product.billRate || 0;
@@ -2034,26 +2576,33 @@ function getMerchantPricing(merchant, product, unit = 'pcs', variantId = null) {
     let resBoxPrice = baseBoxPrice;
     let resBoxBillRate = baseBoxBillRate;
 
+    let rateMeta = { pct: 0, sourceLevel: 'base', sourceLabel: 'Base Rate' };
+
     if (merchant) {
         const varSpecialKey = activeVar ? `${product.id}::v::${activeVar.id}` : null;
         const spec = (merchant.specialRates && varSpecialKey && merchant.specialRates[varSpecialKey])
             ? merchant.specialRates[varSpecialKey]
             : ((merchant.specialRates && merchant.specialRates[product.id] && !hasVariantCustomPrice) ? merchant.specialRates[product.id] : null);
 
-        // 1. Check special product rates if defined
+        // 1. Check special product rates if defined (Priority 1)
         if (spec) {
+            rateMeta = { pct: 0, sourceLevel: 'custom', sourceLabel: 'Custom Price' };
             if (spec.price !== undefined) resPrice = spec.price;
             if (spec.billRate !== undefined) resBillRate = spec.billRate;
             if (spec.boxPrice !== undefined) resBoxPrice = spec.boxPrice;
             else resBoxPrice = (product.boxPrice !== undefined ? product.boxPrice : resPrice);
             if (spec.boxBillRate !== undefined) resBoxBillRate = spec.boxBillRate;
             else resBoxBillRate = (product.boxBillRate !== undefined ? product.boxBillRate : resBillRate);
-        } else if (merchant.globalDiscount) {
-            const factor = 1 + (merchant.globalDiscount / 100);
-            resPrice = Math.round(basePrice * factor);
-            resBillRate = Math.round(billRate * factor);
-            resBoxPrice = Math.round(baseBoxPrice * factor);
-            resBoxBillRate = Math.round(baseBoxBillRate * factor);
+        } else {
+            // 2/3/4. Sub-Category -> Category -> Global % Waterfall
+            rateMeta = getMerchantAdjustmentForProduct(merchant, product);
+            if (rateMeta.pct !== 0) {
+                const factor = 1 + (rateMeta.pct / 100);
+                resPrice = Math.round(basePrice * factor);
+                resBillRate = Math.round(billRate * factor);
+                resBoxPrice = Math.round(baseBoxPrice * factor);
+                resBoxBillRate = Math.round(baseBoxBillRate * factor);
+            }
         }
 
         // Bill Percentage / Full Bill: calculate bill rate
@@ -2078,7 +2627,10 @@ function getMerchantPricing(merchant, product, unit = 'pcs', variantId = null) {
         boxPrice: resBoxPrice,
         boxBillRate: resBoxBillRate,
         unit: isBox ? 'box' : 'pcs',
-        variantId: activeVar ? activeVar.id : null
+        variantId: activeVar ? activeVar.id : null,
+        sourceLevel: rateMeta.sourceLevel,
+        sourceLabel: rateMeta.sourceLabel,
+        adjPct: rateMeta.pct
     };
 }
 
@@ -4066,4 +4618,387 @@ function calculateDistanceKm(lat1, lon1, lat2, lon2) {
     return parseFloat((R * c).toFixed(2));
 }
 window.calculateDistanceKm = calculateDistanceKm;
+
+// ============================================================
+// UNIVERSAL DAY VIEW / NIGHT VIEW THEME SWITCHER (ALL PORTALS)
+// ============================================================
+const BMS_THEME_STORAGE_KEY = 'bms_theme_mode';
+
+function getBmsTheme() {
+    try {
+        return localStorage.getItem(BMS_THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
+    } catch (e) {
+        return 'light';
+    }
+}
+window.getBmsTheme = getBmsTheme;
+
+function injectBmsDarkThemeCSS() {
+    if (typeof document === 'undefined' || document.getElementById('bms-theme-dark-css')) return;
+    const styleEl = document.createElement('style');
+    styleEl.id = 'bms-theme-dark-css';
+    styleEl.textContent = `
+        html[data-theme="dark"] {
+            color-scheme: dark;
+            --bg-main: #0b1120 !important;
+            --bg-card: #111827 !important;
+            --bg-sidebar: #060d1f !important;
+            --text-primary: #f1f5f9 !important;
+            --text-muted: #94a3b8 !important;
+            --border-color: #334155 !important;
+            --card-border: 1px solid #334155 !important;
+            --primary: #3b82f6 !important;
+            --kowf-bg: #0f172a !important;
+            --kowf-text: #f1f5f9 !important;
+            --kowf-border: #1e293b !important;
+            --kowf-dark: #93c5fd !important;
+            --kowf-accent: #60a5fa !important;
+            --brand-navy: #60a5fa !important;
+            --bg-page: #0b1120 !important;
+            --text-main: #f1f5f9 !important;
+            --border-light: #334155 !important;
+        }
+        html[data-theme="dark"] body,
+        html[data-theme="dark"] .main-content,
+        html[data-theme="dark"] .content-panels {
+            background-color: #0b1120 !important;
+            color: #f1f5f9 !important;
+        }
+        html[data-theme="dark"] .top-nav,
+        html[data-theme="dark"] .kowf-navbar,
+        html[data-theme="dark"] .dealer-info-banner,
+        html[data-theme="dark"] .filter-bar,
+        html[data-theme="dark"] .filter-controls-bar,
+        html[data-theme="dark"] .mobile-bottom-nav,
+        html[data-theme="dark"] .mobile-drawer-content {
+            background-color: #0f172a !important;
+            color: #f1f5f9 !important;
+            border-color: #334155 !important;
+        }
+        html[data-theme="dark"] .card,
+        html[data-theme="dark"] .metric-card,
+        html[data-theme="dark"] .glow-blue,
+        html[data-theme="dark"] .glow-green,
+        html[data-theme="dark"] .glow-gold,
+        html[data-theme="dark"] .glow-teal,
+        html[data-theme="dark"] .glow-red,
+        html[data-theme="dark"] .modal-content,
+        html[data-theme="dark"] .merchant-item-card,
+        html[data-theme="dark"] .dealer-prod-card,
+        html[data-theme="dark"] .catalog-card,
+        html[data-theme="dark"] .prod-card,
+        html[data-theme="dark"] .product-card,
+        html[data-theme="dark"] .order-card,
+        html[data-theme="dark"] .search-box,
+        html[data-theme="dark"] .auth-card,
+        html[data-theme="dark"] .cart-summary-bar,
+        html[data-theme="dark"] .floating-cart-bar,
+        html[data-theme="dark"] .dealer-subcat-section-header,
+        html[data-theme="dark"] .catalog-filter-bar,
+        html[data-theme="dark"] .kowf-collection-card,
+        html[data-theme="dark"] .kowf-trust-bar {
+            background: #111827 !important;
+            background-image: none !important;
+            color: #f1f5f9 !important;
+            border-color: #334155 !important;
+        }
+        html[data-theme="dark"] .dealer-cat-section-header {
+            border-bottom-color: #3b82f6 !important;
+        }
+        html[data-theme="dark"] .dealer-cat-title,
+        html[data-theme="dark"] .dealer-subcat-title,
+        html[data-theme="dark"] .dealer-subsubcat-title,
+        html[data-theme="dark"] .dealer-prod-name,
+        html[data-theme="dark"] .dealer-prod-price,
+        html[data-theme="dark"] .kowf-section-title h2,
+        html[data-theme="dark"] .kowf-collection-card h3 {
+            color: #f1f5f9 !important;
+        }
+        html[data-theme="dark"] .dealer-cat-count,
+        html[data-theme="dark"] .dealer-subcat-count,
+        html[data-theme="dark"] .dealer-subsubcat-count {
+            background: #1e3a8a !important;
+            color: #93c5fd !important;
+            border-color: #2563eb !important;
+        }
+        html[data-theme="dark"] .dealer-subsubcat-section-header {
+            background: #1e293b !important;
+            background-image: none !important;
+            border-color: #3b82f6 !important;
+        }
+        html[data-theme="dark"] .dealer-prod-image,
+        html[data-theme="dark"] .catalog-img-box,
+        html[data-theme="dark"] .product-img-wrap {
+            background-color: #f8fafc !important;
+        }
+        html[data-theme="dark"] table,
+        html[data-theme="dark"] thead,
+        html[data-theme="dark"] tbody,
+        html[data-theme="dark"] th,
+        html[data-theme="dark"] td {
+            border-color: #334155 !important;
+            color: #e2e8f0 !important;
+        }
+        html[data-theme="dark"] thead,
+        html[data-theme="dark"] thead tr,
+        html[data-theme="dark"] thead th {
+            background-color: #1e293b !important;
+            color: #f8fafc !important;
+        }
+        html[data-theme="dark"] tbody tr:hover {
+            background-color: rgba(59, 130, 246, 0.08) !important;
+        }
+        html[data-theme="dark"] input,
+        html[data-theme="dark"] select,
+        html[data-theme="dark"] textarea {
+            background-color: #0f172a !important;
+            color: #f8fafc !important;
+            border-color: #475569 !important;
+        }
+        html[data-theme="dark"] input::placeholder,
+        html[data-theme="dark"] textarea::placeholder {
+            color: #94a3b8 !important;
+        }
+        html[data-theme="dark"] .kowf-nav-link,
+        html[data-theme="dark"] .kowf-icon-btn,
+        html[data-theme="dark"] .mobile-menu-link,
+        html[data-theme="dark"] .kowf-mobile-toggle {
+            color: #e2e8f0 !important;
+        }
+        html[data-theme="dark"] .kowf-brand-title {
+            color: #93c5fd !important;
+        }
+        html[data-theme="dark"] .cat-btn:not(.active),
+        html[data-theme="dark"] .cat-pill:not(.active),
+        html[data-theme="dark"] .dealer-cat-pill:not(.active),
+        html[data-theme="dark"] .grade-pill:not(.active),
+        html[data-theme="dark"] .btn-secondary {
+            background-color: #1e293b !important;
+            color: #e2e8f0 !important;
+            border-color: #475569 !important;
+        }
+        html[data-theme="dark"] .dealer-cat-pill.active,
+        html[data-theme="dark"] .cat-pill.active {
+            background-color: #2563eb !important;
+            color: #ffffff !important;
+            border-color: #2563eb !important;
+        }
+        html[data-theme="dark"] #rate-priority-bar,
+        html[data-theme="dark"] #rate-modal-perf-banner,
+        html[data-theme="dark"] #rate-hierarchy-bar,
+        html[data-theme="dark"] .rate-config-actions,
+        html[data-theme="dark"] [style*="background:#fff"],
+        html[data-theme="dark"] [style*="background: #fff"],
+        html[data-theme="dark"] [style*="background:#ffffff"],
+        html[data-theme="dark"] [style*="background: #ffffff"],
+        html[data-theme="dark"] [style*="background:#f8fafc"],
+        html[data-theme="dark"] [style*="background: #f8fafc"],
+        html[data-theme="dark"] [style*="background:#f1f5f9"],
+        html[data-theme="dark"] [style*="background: #f1f5f9"],
+        html[data-theme="dark"] [style*="background:#e2e8f0"],
+        html[data-theme="dark"] [style*="background: #e2e8f0"],
+        html[data-theme="dark"] [style*="background:#fafaf9"] {
+            background: #1e293b !important;
+            background-image: none !important;
+            border-color: #334155 !important;
+        }
+        html[data-theme="dark"] [style*="background:#eff6ff"],
+        html[data-theme="dark"] [style*="background: #eff6ff"],
+        html[data-theme="dark"] [style*="background:#e0f2fe"] {
+            background: #172554 !important;
+            border-color: #1d4ed8 !important;
+            color: #bfdbfe !important;
+        }
+        html[data-theme="dark"] [style*="background:#f0fdf4"],
+        html[data-theme="dark"] [style*="background: #f0fdf4"] {
+            background: #052e16 !important;
+            border-color: #16a34a !important;
+            color: #86efac !important;
+        }
+        html[data-theme="dark"] [style*="background:#fef3c7"],
+        html[data-theme="dark"] [style*="background: #fef3c7"] {
+            background: #451a03 !important;
+            border-color: #d97706 !important;
+            color: #fde68a !important;
+        }
+        html[data-theme="dark"] [style*="color:#0e254f"],
+        html[data-theme="dark"] [style*="color: #0e254f"],
+        html[data-theme="dark"] [style*="color:#0f172a"],
+        html[data-theme="dark"] [style*="color: #0f172a"],
+        html[data-theme="dark"] [style*="color:#1e293b"],
+        html[data-theme="dark"] [style*="color: #1e293b"],
+        html[data-theme="dark"] [style*="color:#1e3a8a"],
+        html[data-theme="dark"] [style*="color:#334155"],
+        html[data-theme="dark"] [style*="color: #334155"],
+        html[data-theme="dark"] #rate-hierarchy-summary,
+        html[data-theme="dark"] h1,
+        html[data-theme="dark"] h2,
+        html[data-theme="dark"] h3,
+        html[data-theme="dark"] h4 {
+            color: #f1f5f9 !important;
+        }
+        html[data-theme="dark"] [style*="color:#475569"],
+        html[data-theme="dark"] [style*="color: #475569"],
+        html[data-theme="dark"] [style*="color:#64748b"],
+        html[data-theme="dark"] [style*="color: #64748b"] {
+            color: #94a3b8 !important;
+        }
+        html[data-theme="dark"] .btn-primary,
+        html[data-theme="dark"] .btn-success,
+        html[data-theme="dark"] .btn-danger,
+        html[data-theme="dark"] .btn-primary *,
+        html[data-theme="dark"] .btn-danger *,
+        html[data-theme="dark"] [style*="color:#fff"] {
+            color: #ffffff !important;
+        }
+        html[data-theme="dark"] .btn-danger {
+            background-color: #dc2626 !important;
+            border-color: #ef4444 !important;
+        }
+        html[data-theme="dark"] .rate-cat-header {
+            background-color: #0f172a !important;
+            border-color: #3b82f6 !important;
+        }
+        html[data-theme="dark"] .rate-subcat-header {
+            background-color: #1e293b !important;
+            border-color: #475569 !important;
+        }
+        html[data-theme="dark"] .bms-theme-toggle-btn {
+            background-color: #1e293b !important;
+            color: #fbbf24 !important;
+            border-color: #fbbf24 !important;
+        }
+    `;
+    (document.head || document.documentElement).appendChild(styleEl);
+}
+
+function updateBmsThemeToggleButtons(theme) {
+    const isDark = theme === 'dark';
+    const labelHtml = isDark
+        ? `<i class="fa-solid fa-sun"></i> <span>Day View</span>`
+        : `<i class="fa-solid fa-moon"></i> <span>Night View</span>`;
+    document.querySelectorAll('.bms-theme-toggle-btn').forEach(btn => {
+        if (btn.classList.contains('bms-icon-only')) {
+            btn.innerHTML = isDark ? `<i class="fa-solid fa-sun" style="color:#fbbf24;"></i>` : `<i class="fa-solid fa-moon"></i>`;
+            btn.title = isDark ? 'Switch to Day View (સવારનો વ્યૂ)' : 'Switch to Night View (રાત્રિ વ્યૂ)';
+        } else {
+            btn.innerHTML = labelHtml;
+            btn.title = isDark ? 'Switch to Day View' : 'Switch to Night View';
+            if (isDark) {
+                btn.style.background = '#1e293b';
+                btn.style.color = '#fbbf24';
+                btn.style.borderColor = '#f59e0b';
+            } else {
+                btn.style.background = '#f8fafc';
+                btn.style.color = '#0e254f';
+                btn.style.borderColor = '#cbd5e1';
+            }
+        }
+    });
+    const drawerBtn = document.getElementById('dealer-drawer-theme-link');
+    if (drawerBtn) {
+        drawerBtn.innerHTML = isDark
+            ? `<i class="fa-solid fa-sun" style="color:#f59e0b;"></i> Switch to Day View`
+            : `<i class="fa-solid fa-moon" style="color:#1e3a8a;"></i> Switch to Night View`;
+    }
+}
+
+function applyBmsTheme(theme) {
+    const target = theme === 'dark' ? 'dark' : 'light';
+    if (typeof document !== 'undefined') {
+        injectBmsDarkThemeCSS();
+        document.documentElement.setAttribute('data-theme', target);
+        if (document.body) {
+            document.body.classList.toggle('bms-dark-mode', target === 'dark');
+        }
+        updateBmsThemeToggleButtons(target);
+    }
+    try { localStorage.setItem(BMS_THEME_STORAGE_KEY, target); } catch (e) {}
+    return target;
+}
+window.applyBmsTheme = applyBmsTheme;
+
+function toggleBmsTheme() {
+    const next = getBmsTheme() === 'dark' ? 'light' : 'dark';
+    applyBmsTheme(next);
+    return next;
+}
+window.toggleBmsTheme = toggleBmsTheme;
+
+function mountBmsThemeToggle() {
+    if (typeof document === 'undefined') return;
+    injectBmsDarkThemeCSS();
+    const curTheme = getBmsTheme();
+
+    // 1. Admin / Master Admin / Staff Top Header
+    const topActions = document.querySelector('.top-nav .top-actions');
+    if (topActions && !document.getElementById('bms-theme-toggle-btn')) {
+        const btn = document.createElement('button');
+        btn.id = 'bms-theme-toggle-btn';
+        btn.type = 'button';
+        btn.className = 'btn bms-theme-toggle-btn';
+        btn.style.cssText = 'font-size:0.78rem; padding:0.38rem 0.72rem; border-radius:6px; border:1px solid #cbd5e1; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:0.38rem; white-space:nowrap;';
+        btn.onclick = toggleBmsTheme;
+        const logoutBtn = topActions.querySelector('button[onclick*="adminLogout"]');
+        if (logoutBtn) topActions.insertBefore(btn, logoutBtn);
+        else topActions.appendChild(btn);
+    }
+
+    // 2. Dealer Portal Header & Mobile Drawer
+    const kowfRight = document.querySelector('.kowf-nav-right');
+    if (kowfRight && !document.getElementById('bms-theme-toggle-btn')) {
+        const btn = document.createElement('button');
+        btn.id = 'bms-theme-toggle-btn';
+        btn.type = 'button';
+        btn.className = 'kowf-icon-btn bms-theme-toggle-btn bms-icon-only';
+        btn.onclick = toggleBmsTheme;
+        kowfRight.insertBefore(btn, kowfRight.firstChild);
+    }
+    const drawerMenu = document.querySelector('.mobile-drawer-menu');
+    if (drawerMenu && !document.getElementById('dealer-drawer-theme-link')) {
+        const a = document.createElement('a');
+        a.id = 'dealer-drawer-theme-link';
+        a.className = 'mobile-menu-link';
+        a.style.fontWeight = '700';
+        a.onclick = function() {
+            toggleBmsTheme();
+            if (typeof closeMobileDrawer === 'function') closeMobileDrawer();
+        };
+        const authAction = document.getElementById('drawer-auth-action');
+        if (authAction) drawerMenu.insertBefore(a, authAction);
+        else drawerMenu.appendChild(a);
+    }
+
+    // 3. Catalog Header (.nav-right-actions)
+    const catRight = document.querySelector('.nav-right-actions');
+    if (catRight && !document.getElementById('bms-theme-toggle-btn')) {
+        const btn = document.createElement('button');
+        btn.id = 'bms-theme-toggle-btn';
+        btn.type = 'button';
+        btn.className = 'btn-pdf-print bms-theme-toggle-btn';
+        btn.style.borderRadius = '6px';
+        btn.onclick = toggleBmsTheme;
+        catRight.insertBefore(btn, catRight.firstChild);
+    }
+
+    applyBmsTheme(curTheme);
+}
+window.mountBmsThemeToggle = mountBmsThemeToggle;
+
+if (typeof document !== 'undefined') {
+    applyBmsTheme(getBmsTheme());
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', mountBmsThemeToggle);
+    } else {
+        mountBmsThemeToggle();
+    }
+}
+if (typeof window !== 'undefined') {
+    window.addEventListener('storage', (e) => {
+        if (e && e.key === BMS_THEME_STORAGE_KEY) {
+            applyBmsTheme(e.newValue === 'dark' ? 'dark' : 'light');
+        }
+    });
+}
+
 

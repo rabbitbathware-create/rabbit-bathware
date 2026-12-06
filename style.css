@@ -166,6 +166,8 @@ body {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
     margin-bottom: 2rem;
     padding-bottom: 1rem;
     border-bottom: var(--card-border);
@@ -180,8 +182,11 @@ body {
 .top-actions {
     display: flex;
     align-items: center;
-    gap: 1rem;
-    flex-shrink: 0;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+    max-width: 100%;
+    flex-shrink: 1;
 }
 
 #fin-year-filter {
@@ -2238,7 +2243,7 @@ body {
         gap: 0.4rem !important;
     }
     .catalog-image-box { width: 100% !important; aspect-ratio: 1 / 1 !important; height: auto !important; max-height: 140px !important; }
-    .top-nav { flex-wrap: nowrap; }
+    .top-nav { flex-wrap: wrap; gap: 0.5rem; }
     #active-tab-title { font-size: 1rem !important; max-width: 130px; }
     .top-actions .btn span { display: none; } /* hide text in top-right btns */
 }
