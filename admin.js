@@ -1862,10 +1862,58 @@ function convertDimensionsInchesToMm(inchStr) {
 }
 window.convertDimensionsInchesToMm = convertDimensionsInchesToMm;
 
-function setupDimensionAutoConverter() {
+function isDimAutoConvertEnabled() {
+    const chk = document.getElementById("stock-spec-dim-autoconvert");
+    if (chk) return !!chk.checked;
+    try { return localStorage.getItem("bms_dim_autoconvert") === "1"; } catch (e) { return false; }
+}
+
+function updateDimAutoConvertStatusUI() {
+    const enabled = isDimAutoConvertEnabled();
+    const statusEl = document.getElementById("stock-spec-dim-in-status");
+    if (statusEl) {
+        statusEl.textContent = enabled ? "Auto-converts to mm (×25)" : "Manual (mm અલગ રહેશે)";
+        statusEl.style.color = enabled ? "#38bdf8" : "#94a3b8";
+    }
+}
+
+function convertDimOnce(direction) {
     const mmInput = document.getElementById("stock-spec-dimensionsMm");
     const inInput = document.getElementById("stock-spec-dimensionsInches");
     if (!mmInput || !inInput) return;
+    if (direction === 'mm2in') {
+        const converted = convertDimensionsMmToInches(mmInput.value);
+        if (converted) inInput.value = converted;
+    } else if (direction === 'in2mm') {
+        const converted = convertDimensionsInchesToMm(inInput.value);
+        if (converted) mmInput.value = converted;
+    }
+}
+window.convertDimOnce = convertDimOnce;
+
+function setupDimensionAutoConverter() {
+    const mmInput = document.getElementById("stock-spec-dimensionsMm");
+    const inInput = document.getElementById("stock-spec-dimensionsInches");
+    const autoChk = document.getElementById("stock-spec-dim-autoconvert");
+    if (!mmInput || !inInput) return;
+
+    if (autoChk && !autoChk._hasDimChkListener) {
+        autoChk._hasDimChkListener = true;
+        autoChk.addEventListener("change", () => {
+            try { localStorage.setItem("bms_dim_autoconvert", autoChk.checked ? "1" : "0"); } catch (e) {}
+            updateDimAutoConvertStatusUI();
+            if (autoChk.checked) {
+                if (mmInput.value.trim()) {
+                    const c = convertDimensionsMmToInches(mmInput.value);
+                    if (c) inInput.value = c;
+                } else if (inInput.value.trim()) {
+                    const c = convertDimensionsInchesToMm(inInput.value);
+                    if (c) mmInput.value = c;
+                }
+            }
+        });
+    }
+    updateDimAutoConvertStatusUI();
 
     if (mmInput._hasDimListener) return;
     mmInput._hasDimListener = true;
@@ -1873,9 +1921,9 @@ function setupDimensionAutoConverter() {
 
     let isConverting = false;
 
-    // Typing in Millimeters -> Auto-update Inches in real time
+    // Typing in Millimeters -> Auto-update Inches ONLY when Auto-Convert is ON
     mmInput.addEventListener("input", () => {
-        if (isConverting) return;
+        if (isConverting || !isDimAutoConvertEnabled()) return;
         if (document.activeElement !== mmInput) return;
         const val = mmInput.value;
         if (!val.trim()) {
@@ -1893,6 +1941,7 @@ function setupDimensionAutoConverter() {
     mmInput.addEventListener("blur", () => {
         const val = mmInput.value.trim();
         if (!val) return;
+        if (!isDimAutoConvertEnabled()) return;
         const matches = val.match(/\d+(?:\.\d+)?/g);
         if (matches && matches.length > 0 && !val.toLowerCase().includes("mm")) {
             mmInput.value = matches.join(" x ") + " mm";
@@ -1903,9 +1952,9 @@ function setupDimensionAutoConverter() {
         }
     });
 
-    // Typing in Inches -> Auto-update Millimeters in real time
+    // Typing in Inches -> Auto-update Millimeters ONLY when Auto-Convert is ON
     inInput.addEventListener("input", () => {
-        if (isConverting) return;
+        if (isConverting || !isDimAutoConvertEnabled()) return;
         if (document.activeElement !== inInput) return;
         const val = inInput.value;
         if (!val.trim()) {
@@ -1923,6 +1972,7 @@ function setupDimensionAutoConverter() {
     inInput.addEventListener("blur", () => {
         const val = inInput.value.trim();
         if (!val) return;
+        if (!isDimAutoConvertEnabled()) return;
         const matches = val.match(/\d+(?:\.\d+)?/g);
         if (matches && matches.length > 0 && !val.includes('"')) {
             inInput.value = matches.map(n => Number(parseFloat(n).toFixed(1)) + '"').join(" x ");
@@ -1934,6 +1984,44 @@ function setupDimensionAutoConverter() {
     });
 }
 window.setupDimensionAutoConverter = setupDimensionAutoConverter;
+
+function getStockSpecFieldHintHtml(fieldKey) {
+    if (fieldKey === 'dimensionsMm') {
+        let savedAuto = false;
+        try { savedAuto = localStorage.getItem("bms_dim_autoconvert") === "1"; } catch (e) {}
+        return `
+            <span style="display:inline-flex; align-items:center; gap:6px;">
+                <label style="display:inline-flex; align-items:center; gap:3px; font-size:0.68rem; color:#38bdf8; font-weight:700; cursor:pointer; margin:0;" title="ચાલુ કરો તો જ mm અને Inch આપોઆપ બદલાશે">
+                    <input type="checkbox" id="stock-spec-dim-autoconvert" ${savedAuto ? 'checked' : ''} style="width:13px; height:13px; accent-color:#38bdf8; cursor:pointer;"> Auto
+                </label>
+                <button type="button" onclick="convertDimOnce('mm2in')" title="ફક્ત ૧ વાર mm માંથી Inch માં ફેરવો" style="padding:1px 6px; font-size:0.66rem; font-weight:700; border-radius:4px; border:1px solid #38bdf8; background:rgba(56,189,248,0.12); color:#38bdf8; cursor:pointer;">→ Inch</button>
+            </span>
+        `;
+    }
+    if (fieldKey === 'dimensionsInches') {
+        return `
+            <span style="display:inline-flex; align-items:center; gap:6px;">
+                <span id="stock-spec-dim-in-status" style="font-size:0.67rem; color:#94a3b8; font-weight:600;">Manual (mm અલગ રહેશે)</span>
+                <button type="button" onclick="convertDimOnce('in2mm')" title="ફક્ત ૧ વાર Inch માંથી mm માં ફેરવો" style="padding:1px 6px; font-size:0.66rem; font-weight:700; border-radius:4px; border:1px solid #38bdf8; background:rgba(56,189,248,0.12); color:#38bdf8; cursor:pointer;">→ mm</button>
+            </span>
+        `;
+    }
+    return "";
+}
+
+function renderStockSpecFieldHtml(field, value) {
+    if (!field) return "";
+    const hint = getStockSpecFieldHintHtml(field.key);
+    return `
+        <div class="form-group">
+            <label style="font-weight:600; font-size:0.75rem; color:#94a3b8; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                <span>${field.label}</span>
+                ${hint}
+            </label>
+            <input type="text" data-spec-key="${field.key}" id="stock-spec-${field.key}" value="${escapeHtml(String(value))}" placeholder="${escapeHtml(field.placeholder)}" style="background:#1e293b; color:#fff; border:1px solid #334155; padding:0.4rem; border-radius:4px; width:100%; box-sizing:border-box;">
+        </div>
+    `;
+}
 
 function renderStockSpecFields(templateId, values = {}) {
     const container = document.getElementById("stock-specs-dynamic-fields");
@@ -1950,42 +2038,8 @@ function renderStockSpecFields(templateId, values = {}) {
         const f1 = fields[i];
         const f2 = fields[i + 1];
         html += `<div class="form-row-two" style="margin-bottom:0.5rem;">`;
-        if (f1) {
-            const v1 = values[f1.key] !== undefined ? values[f1.key] : "";
-            let hint1 = "";
-            if (f1.key === 'dimensionsMm') {
-                hint1 = `<span style="font-size:0.68rem; color:#38bdf8; font-weight:600;"><i class="fa-solid fa-arrows-rotate"></i> Auto-converts to Inches (÷25)</span>`;
-            } else if (f1.key === 'dimensionsInches') {
-                hint1 = `<span style="font-size:0.68rem; color:#38bdf8; font-weight:600;"><i class="fa-solid fa-arrows-rotate"></i> Auto-converts to mm (×25)</span>`;
-            }
-            html += `
-                <div class="form-group">
-                    <label style="font-weight:600; font-size:0.75rem; color:#94a3b8; display:flex; justify-content:space-between; align-items:center;">
-                        <span>${f1.label}</span>
-                        ${hint1}
-                    </label>
-                    <input type="text" data-spec-key="${f1.key}" id="stock-spec-${f1.key}" value="${escapeHtml(String(v1))}" placeholder="${escapeHtml(f1.placeholder)}" style="background:#1e293b; color:#fff; border:1px solid #334155; padding:0.4rem; border-radius:4px; width:100%; box-sizing:border-box;">
-                </div>
-            `;
-        }
-        if (f2) {
-            const v2 = values[f2.key] !== undefined ? values[f2.key] : "";
-            let hint2 = "";
-            if (f2.key === 'dimensionsMm') {
-                hint2 = `<span style="font-size:0.68rem; color:#38bdf8; font-weight:600;"><i class="fa-solid fa-arrows-rotate"></i> Auto-converts to Inches (÷25)</span>`;
-            } else if (f2.key === 'dimensionsInches') {
-                hint2 = `<span style="font-size:0.68rem; color:#38bdf8; font-weight:600;"><i class="fa-solid fa-arrows-rotate"></i> Auto-converts to mm (×25)</span>`;
-            }
-            html += `
-                <div class="form-group">
-                    <label style="font-weight:600; font-size:0.75rem; color:#94a3b8; display:flex; justify-content:space-between; align-items:center;">
-                        <span>${f2.label}</span>
-                        ${hint2}
-                    </label>
-                    <input type="text" data-spec-key="${f2.key}" id="stock-spec-${f2.key}" value="${escapeHtml(String(v2))}" placeholder="${escapeHtml(f2.placeholder)}" style="background:#1e293b; color:#fff; border:1px solid #334155; padding:0.4rem; border-radius:4px; width:100%; box-sizing:border-box;">
-                </div>
-            `;
-        }
+        if (f1) html += renderStockSpecFieldHtml(f1, values[f1.key] !== undefined ? values[f1.key] : "");
+        if (f2) html += renderStockSpecFieldHtml(f2, values[f2.key] !== undefined ? values[f2.key] : "");
         html += `</div>`;
     }
     container.innerHTML = html;
