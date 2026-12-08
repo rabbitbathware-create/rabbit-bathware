@@ -327,12 +327,19 @@
                     <button class="cat-btn" data-category="Manhole Cover">Manhole Cover</button>
                     <button class="cat-btn" data-category="Quartz Sink">Quartz Sink</button>
                 </div>
-                <div class="category-tabs" id="stock-grade-filters" style="margin-top:0.35rem; display:flex; gap:0.35rem; flex-wrap:wrap;">
-                    <button class="cat-btn active" data-grade="all" style="font-size:0.75rem; padding:0.25rem 0.6rem;">All Grades</button>
-                    <button class="cat-btn" data-grade="Premium" style="font-size:0.75rem; padding:0.25rem 0.6rem;">⭐ Premium</button>
-                    <button class="cat-btn" data-grade="ROK" style="font-size:0.75rem; padding:0.25rem 0.6rem;">🔹 ROK</button>
-                    <button class="cat-btn" data-grade="STD" style="font-size:0.75rem; padding:0.25rem 0.6rem;">🔸 STD</button>
-                    <button class="cat-btn" data-grade="Commercial" style="font-size:0.75rem; padding:0.25rem 0.6rem;">🔻 Commercial</button>
+                <div style="margin-top:0.35rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.45rem;">
+                    <div class="category-tabs" id="stock-grade-filters" style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+                        <button class="cat-btn active" data-grade="all" style="font-size:0.75rem; padding:0.25rem 0.6rem;">All Grades</button>
+                        <button class="cat-btn" data-grade="Premium" style="font-size:0.75rem; padding:0.25rem 0.6rem;">⭐ Premium</button>
+                        <button class="cat-btn" data-grade="ROK" style="font-size:0.75rem; padding:0.25rem 0.6rem;">🔹 ROK</button>
+                        <button class="cat-btn" data-grade="STD" style="font-size:0.75rem; padding:0.25rem 0.6rem;">🔸 STD</button>
+                        <button class="cat-btn" data-grade="Commercial" style="font-size:0.75rem; padding:0.25rem 0.6rem;">🔻 Commercial</button>
+                    </div>
+                    <div class="category-tabs" id="stock-visibility-filters" style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+                        <button class="cat-btn active" data-vis="all" style="font-size:0.75rem; padding:0.25rem 0.6rem;">All Status</button>
+                        <button class="cat-btn" data-vis="visible" style="font-size:0.75rem; padding:0.25rem 0.6rem; color:#15803d;"><i class="fa-solid fa-eye"></i> Live Only</button>
+                        <button class="cat-btn" id="stock-vis-hidden-btn" data-vis="hidden" style="font-size:0.75rem; padding:0.25rem 0.6rem; color:#b91c1c;"><i class="fa-solid fa-eye-slash"></i> Hidden Only (0)</button>
+                    </div>
                 </div>
                 <div class="table-container card" style="padding:0;">
                     <table class="data-table">
@@ -2953,9 +2960,9 @@
     </div>
 </div>
 
-<script src="core.js?v=5.0.9"></script>
-<script src="admin.js?v=5.0.9"></script>
-<script src="admin_ai_assistant.js?v=5.0.9"></script>
+<script src="core.js?v=5.1.0"></script>
+<script src="admin.js?v=5.1.0"></script>
+<script src="admin_ai_assistant.js?v=5.1.0"></script>
 <!-- PWA Registration -->
 <script>
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {

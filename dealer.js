@@ -69,6 +69,7 @@
         }
 
         const results = (state.products || []).filter(p => 
+            p && p.isHidden !== true &&
             (typeof isCategoryVisibleToMerchant === 'function' ? isCategoryVisibleToMerchant(p.category, dealerMerchant) : true) &&
             (typeof isProductGradeAllowed === 'function' ? isProductGradeAllowed(dealerMerchant, p) : (p.grade === 'Premium' || !p.grade)) &&
             ((p.model || '').toLowerCase().includes(val) || 
@@ -1432,6 +1433,7 @@
 
         // Filter products in active category allowed for this party, matching the active grade filter
         const prodsInCat = (state.products || []).filter(p => {
+            if (!p || p.isHidden === true) return false;
             const matchesCat = (typeof isProductInCategory === 'function')
                 ? isProductInCategory(p, activeCategoryFilter)
                 : (p.category === activeCategoryFilter);
@@ -1508,6 +1510,7 @@
 
         // Also check products in view
         const prodsInView = (state.products || []).filter(p => {
+            if (!p || p.isHidden === true) return false;
             const matchCat = (cat === 'all') || ((typeof isProductInCategory === 'function') ? isProductInCategory(p, cat) : p.category === cat);
             const matchSub = (activeSubCategoryFilter === 'all') || (p.subcategory === activeSubCategoryFilter || p.subCategory === activeSubCategoryFilter);
             return matchCat && matchSub;
@@ -1577,6 +1580,7 @@ function renderDealerGradePills() {
 
         // Multiple grades allowed for this dealer
         let prodsInScope = (state.products || []).filter(p => {
+            if (!p || p.isHidden === true) return false;
             if (typeof isProductGradeAllowed === 'function' && !isProductGradeAllowed(dealerMerchant, p)) return false;
             if (activeCategoryFilter !== 'all' && p.category !== activeCategoryFilter) return false;
             if (activeSubCategoryFilter !== 'all' && (p.subcategory || p.subCategory) !== activeSubCategoryFilter) return false;
@@ -1667,6 +1671,7 @@ function renderDealerGradePills() {
 
         catsToRender.forEach(cat => {
             let prods = (state.products || []).filter(p => {
+                if (!p || p.isHidden === true) return false;
                 return (typeof isProductInCategory === 'function')
                     ? isProductInCategory(p, cat)
                     : (p.category === cat);
@@ -3125,6 +3130,7 @@ function renderDealerOffers() {
 
     activeOffers.forEach(offer => {
         const prod = (state.products || []).find(p => p.id === offer.productId) || {};
+        if (offer.productId && prod && prod.isHidden === true) return;
         const imgList = (offer.imagesBase64 && offer.imagesBase64.length > 0)
             ? offer.imagesBase64
             : (offer.image ? [offer.image] : [])
@@ -3748,6 +3754,7 @@ function renderCustomRateInputs() {
 
     const prods = (typeof state !== 'undefined' && state.products) ? state.products : [];
     const filtered = prods.filter(p => {
+        if (!p || p.isHidden === true) return false;
         const pGrade = (p.grade || 'PREMIUM').toUpperCase();
         const pCat = (p.category || '').toLowerCase();
         if (grades.length > 0 && !grades.includes(pGrade)) return false;

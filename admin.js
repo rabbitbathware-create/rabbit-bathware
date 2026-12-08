@@ -1053,6 +1053,26 @@ function renderStockTable() {
     const activeGradeBtn = document.querySelector("#stock-grade-filters .cat-btn.active");
     const activeGrade = activeGradeBtn ? activeGradeBtn.getAttribute("data-grade") : "all";
 
+    // Bind stock visibility filter pills (All / Live Only / Hidden Only)
+    const stockVisBtns = document.querySelectorAll("#stock-visibility-filters .cat-btn");
+    stockVisBtns.forEach(btn => {
+        if (!btn.dataset.bound) {
+            btn.dataset.bound = "true";
+            btn.addEventListener("click", () => {
+                stockVisBtns.forEach(b => b.classList.remove("active"));
+                btn.classList.add("active");
+                renderStockTable();
+            });
+        }
+    });
+    const activeVisBtn = document.querySelector("#stock-visibility-filters .cat-btn.active");
+    const activeVis = activeVisBtn ? activeVisBtn.getAttribute("data-vis") : "all";
+    const hiddenCountTotal = (state.products || []).filter(p => p && p.isHidden === true).length;
+    const hiddenFilterBtn = document.getElementById("stock-vis-hidden-btn");
+    if (hiddenFilterBtn) {
+        hiddenFilterBtn.innerHTML = `<i class="fa-solid fa-eye-slash"></i> Hidden Only (${hiddenCountTotal})`;
+    }
+
     // Sort products by Sub-category and Order
     const sortedProds = (typeof sortProductsBySubcategoryAndOrder === 'function')
         ? sortProductsBySubcategoryAndOrder(state.products || [], activeCat)
@@ -1065,6 +1085,12 @@ function renderStockTable() {
             return false;
         }
         if (activeGrade !== "all" && (p.grade || "Premium") !== activeGrade) {
+            return false;
+        }
+        if (activeVis === "visible" && p.isHidden === true) {
+            return false;
+        }
+        if (activeVis === "hidden" && p.isHidden !== true) {
             return false;
         }
         const match = (p.model || '').toLowerCase().includes(search) || 
@@ -1084,6 +1110,12 @@ function renderStockTable() {
 
     prodsToRender.forEach(p => {
         const tr = document.createElement("tr");
+        const isHiddenProd = (p.isHidden === true);
+        if (isHiddenProd) {
+            tr.style.opacity = "0.68";
+            tr.style.background = "rgba(254, 242, 242, 0.45)";
+        }
+        const hiddenBadge = isHiddenProd ? '<span class="badge" style="background:#fef2f2; color:#b91c1c; border:1px solid #fca5a5; font-size:0.68rem; font-weight:800; margin-left:0.35rem;" title="Temporarily Hidden from Dealer & Catalog"><i class="fa-solid fa-eye-slash"></i> HIDDEN</span>' : '';
         const hotBadge = p.isHot ? '<span style="background:#fef3c7; color:#d97706; font-size:0.7rem; font-weight:800; padding:0.15rem 0.35rem; border-radius:4px; border:1px solid #fde68a; margin-left:0.3rem;"><i class="fa-solid fa-star" style="color:#d97706; font-size:0.7rem;"></i> Hot</span>' : '';
         const asPerOrderBadge = (typeof isProductAsPerOrder === 'function' && isProductAsPerOrder(p)) ? '<span style="background:#eff6ff; color:#2563eb; font-size:0.68rem; font-weight:700; padding:0.12rem 0.35rem; border-radius:4px; border:1px solid #bfdbfe; margin-left:0.3rem;" title="Production As Per Order"><i class="fa-solid fa-clock-rotate-left"></i> As Per Order</span>' : '';
         const dualBadge = (p.packagingType === 'dual' || (p.boxQty && p.boxQty > 1)) ? `<span class="badge" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; font-size:0.68rem; font-weight:700; margin-left:0.3rem;" title="1 Box = ${p.boxQty} pcs">📦 ${p.boxQty} pcs/box</span>` : '';
@@ -1122,7 +1154,7 @@ function renderStockTable() {
                     ${p.imageBase64 ? `<img src="${p.imageBase64}" style="width:100%; height:100%; object-fit:cover;">` : `<i class="fa-solid fa-image" style="color:#cbd5e1;"></i>`}
                 </div>
             </td>
-            <td>${orderBadge}<b>${p.model}</b>${hotBadge}${asPerOrderBadge}${dualBadge}${variantsBadge}${subCatText}</td>
+            <td>${orderBadge}<b>${p.model}</b>${hiddenBadge}${hotBadge}${asPerOrderBadge}${dualBadge}${variantsBadge}${subCatText}</td>
             <td>${p.category}</td>
             <td>${gradeBadge}${materialSpecText}</td>
             <td>${p.colour}</td>
@@ -1138,6 +1170,7 @@ function renderStockTable() {
                 <div style="display:flex; gap:0.3rem;">
                     ${!isStaff ? `<button class="btn btn-outline" style="padding:0.25rem 0.5rem; font-size:0.75rem;" onclick="openEditProductModal('${p.id}')" title="Edit Product"><i class="fa-solid fa-pen"></i></button>` : ''}
                     <button class="btn btn-secondary" style="padding:0.25rem 0.5rem; font-size:0.75rem;" onclick="uploadProductImage('${p.id}')" title="Upload Photo"><i class="fa-solid fa-camera"></i></button>
+                    ${!isStaff ? `<button class="btn ${isHiddenProd ? 'btn-success' : 'btn-outline'}" style="padding:0.25rem 0.5rem; font-size:0.75rem; ${isHiddenProd ? '' : 'border-color:#f59e0b; color:#b45309;'}" onclick="toggleProductVisibility('${p.id}')" title="${isHiddenProd ? 'Show / Unhide Product (Make Live)' : 'Hide Temporarily (Discontinued / Out)'}"><i class="fa-solid ${isHiddenProd ? 'fa-eye' : 'fa-eye-slash'}"></i></button>` : ''}
                     ${!isStaff ? `<button class="btn btn-danger" style="padding:0.25rem 0.5rem; font-size:0.75rem;" onclick="deleteProduct('${p.id}')" title="Delete Product"><i class="fa-solid fa-trash"></i></button>` : ''}
                 </div>
             </td>
@@ -1286,6 +1319,33 @@ function saveProductRates() {
     renderStockTable();
     closeModal('edit-rates-modal');
 }
+
+async function toggleProductVisibility(id) {
+    const p = (state.products || []).find(x => x && x.id === id);
+    if (!p) return;
+    const nextHidden = !(p.isHidden === true);
+    p.isHidden = nextHidden;
+    p.updatedAt = Date.now();
+
+    renderStockTable();
+    if (typeof renderOrderCatalog === 'function') renderOrderCatalog();
+
+    if (typeof cloudPatchProduct === 'function') {
+        await cloudPatchProduct(p.id, { isHidden: nextHidden });
+    } else {
+        saveState(['products']);
+        if (typeof syncToCloud === 'function') syncToCloud(true, ['products']);
+    }
+
+    if (typeof showToast === 'function') {
+        showToast(nextHidden
+            ? `"${p.model}" હંગામી ધોરણે Hide કરી દીધેલ છે (ફોટા/રેટ સુરક્ષિત છે).`
+            : `"${p.model}" ફરી Live / Show થઈ ગયેલ છે!`,
+            nextHidden ? 'warning' : 'success'
+        );
+    }
+}
+window.toggleProductVisibility = toggleProductVisibility;
 
 function deleteProduct(id) {
     const p = state.products.find(x => x.id === id);
@@ -3437,7 +3497,7 @@ function renderOrderCatalog() {
         }
     });
 
-    let prods = state.products || [];
+    let prods = (state.products || []).filter(p => p && p.isHidden !== true);
     // Only products permitted for this merchant
     prods = prods.filter(p => isProductGradeAllowed(merchant, p));
 
