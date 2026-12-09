@@ -13,7 +13,7 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
     
     <!-- BMS Core Shared State & Specifications Engine -->
-    <script src="core.js?v=5.1.1"></script>
+    <script src="core.js?v=5.1.2"></script>
 
     <style>
         :root {
@@ -1512,17 +1512,87 @@
             renderCatalogProducts();
         }
 
-        // Calculate Price for a product based on rules
-        function calculateProductPrice(p) {
-            const mrp = p.mrp || (p.price ? Math.round(p.price * 1.55) : 0);
-            
-            // 1. Custom rate override
-            if (customRates[p.id] !== undefined) {
+        window.catalogCardVariants = window.catalogCardVariants || {};
+
+        function getCatalogOrderKey(prodId, variantId = null) {
+            return variantId ? `${prodId}::v::${variantId}` : prodId;
+        }
+
+        function setCatalogCardVariant(prodId, variantId) {
+            window.catalogCardVariants = window.catalogCardVariants || {};
+            window.catalogCardVariants[prodId] = variantId;
+            renderCatalogProducts();
+        }
+        window.setCatalogCardVariant = setCatalogCardVariant;
+
+        function getCatalogVariantSwatchHtml(variantName) {
+            if (!variantName) return '';
+            const low = String(variantName).toLowerCase();
+            let hex = '';
+            if (low.includes('black')) hex = '#111827';
+            else if (low.includes('charcoal') || low.includes('grey') || low.includes('gray')) hex = '#64748b';
+            else if (low.includes('white')) hex = '#ffffff';
+            else if (low.includes('ivory') || low.includes('cream')) hex = '#fefce8';
+            else if (low.includes('beige') || low.includes('sand')) hex = '#d6d3d1';
+            else if (low.includes('coffee') || low.includes('brown') || low.includes('walnut')) hex = '#78350f';
+            else if (low.includes('gold')) hex = '#d97706';
+            else if (low.includes('silver') || low.includes('steel') || low.includes('satin') || low.includes('chrome')) hex = '#cbd5e1';
+            else if (low.includes('blue')) hex = '#2563eb';
+            if (!hex) return '';
+            return `<span style="display:inline-block; width:9px; height:9px; border-radius:50%; background:${hex}; border:1px solid rgba(15,23,42,0.3); margin-right:4px; vertical-align:middle;"></span>`;
+        }
+
+        // Calculate Price for a product (+ active variant) based on rules
+        function calculateProductPrice(p, variantId = null) {
+            const varsList = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : [];
+            const activeVar = varsList.length > 0
+                ? ((typeof getProductVariant === 'function')
+                    ? getProductVariant(p, variantId || (window.catalogCardVariants && window.catalogCardVariants[p.id]))
+                    : (varsList.find(v => v.id === (variantId || (window.catalogCardVariants && window.catalogCardVariants[p.id]))) || varsList[0]))
+                : null;
+
+            const baseProductPrice = parseFloat(p.price || 0);
+            const baseMrp = parseFloat(p.mrp || (baseProductPrice > 0 ? Math.round(baseProductPrice * 1.55) : 0));
+            let mrp = baseMrp;
+            let varPriceRatio = 1;
+
+            if (activeVar) {
+                const vPrice = parseFloat(activeVar.price);
+                const vMrp = parseFloat(activeVar.mrp);
+                if (!isNaN(vMrp) && vMrp > 0) {
+                    mrp = vMrp;
+                } else if (!isNaN(vPrice) && vPrice > 0) {
+                    if (baseProductPrice > 0 && baseMrp > 0) {
+                        varPriceRatio = vPrice / baseProductPrice;
+                        mrp = Math.round(baseMrp * varPriceRatio);
+                    } else {
+                        mrp = Math.round(vPrice * 1.55);
+                    }
+                }
+            }
+
+            // 1. Custom rate override (variant-specific first, else product-level scaled cleanly if variant differs)
+            const varCustomKey = activeVar ? `${p.id}::v::${activeVar.id}` : null;
+            if (varCustomKey && customRates[varCustomKey] !== undefined) {
+                const cVal = customRates[varCustomKey];
                 return {
-                    finalPrice: customRates[p.id],
+                    finalPrice: cVal,
                     mrp: mrp,
-                    hasDiscount: customRates[p.id] < mrp,
-                    isCustom: true
+                    hasDiscount: cVal < mrp,
+                    isCustom: true,
+                    variantId: activeVar ? activeVar.id : null,
+                    variantName: activeVar ? activeVar.name : ''
+                };
+            }
+            if (customRates[p.id] !== undefined) {
+                const scaledCustom = varPriceRatio !== 1 ? Math.round(customRates[p.id] * varPriceRatio) : customRates[p.id];
+                return {
+                    finalPrice: scaledCustom,
+                    mrp: mrp,
+                    hasDiscount: scaledCustom < mrp,
+                    isCustom: true,
+                    variantId: activeVar ? activeVar.id : null,
+                    variantName: activeVar ? activeVar.name : ''
                 };
             }
 
@@ -1533,7 +1603,9 @@
                     finalPrice: discounted,
                     mrp: mrp,
                     hasDiscount: true,
-                    isCustom: false
+                    isCustom: false,
+                    variantId: activeVar ? activeVar.id : null,
+                    variantName: activeVar ? activeVar.name : ''
                 };
             }
 
@@ -1542,13 +1614,22 @@
                 finalPrice: mrp,
                 mrp: mrp,
                 hasDiscount: false,
-                isCustom: false
+                isCustom: false,
+                variantId: activeVar ? activeVar.id : null,
+                variantName: activeVar ? activeVar.name : ''
             };
         }
 
         function buildCatalogCardHtml(p) {
-            const priceInfo = calculateProductPrice(p);
-            const currentQty = customerOrder[p.id] ? customerOrder[p.id].qty : 0;
+            const varsList = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : [];
+            const activeVar = varsList.length > 0
+                ? (varsList.find(v => window.catalogCardVariants && v.id === window.catalogCardVariants[p.id]) || varsList[0])
+                : null;
+            const activeVarId = activeVar ? activeVar.id : null;
+
+            const priceInfo = calculateProductPrice(p, activeVarId);
+            const activeOrderKey = getCatalogOrderKey(p.id, activeVarId);
+            const currentQty = customerOrder[activeOrderKey] ? customerOrder[activeOrderKey].qty : 0;
             const grade = (p.grade || 'Premium').toUpperCase();
             const isRok = grade === 'ROK' || grade.includes('RUSTIC');
 
@@ -1578,6 +1659,23 @@
             const specs = typeof getProductSpecs === 'function' ? getProductSpecs(p) : (p.specs || {});
             const dimText = specs.dimensionsMm || p.size || '';
             const colorText = specs.colorFinish || p.colour || 'White';
+            const sscType = (typeof getProductSubSubCategory === 'function') ? getProductSubSubCategory(p) : (p.subSubCategory || p.bowlType || '');
+
+            const variantsHtml = varsList.length > 0 ? `
+                <div class="catalog-variants-box" style="margin: 6px 0 9px 0;">
+                    <div style="font-size:0.68rem; font-weight:800; color:#475569; margin-bottom:3px; text-transform:uppercase; letter-spacing:0.3px;">${p.variantLabel || 'Select Option'}:</div>
+                    <div class="catalog-variant-pills" style="display:flex; flex-wrap:wrap; gap:4px; background:#f1f5f9; padding:3px; border-radius:6px;">
+                        ${varsList.map(v => {
+                            const isSel = (activeVarId === v.id);
+                            const vKey = getCatalogOrderKey(p.id, v.id);
+                            const vQty = customerOrder[vKey] ? customerOrder[vKey].qty : 0;
+                            const swatch = getCatalogVariantSwatchHtml(v.name);
+                            const safeVarId = String(v.id || v.name || '').replace(/'/g, "\\'");
+                            return `<button type="button" onclick="event.stopPropagation(); setCatalogCardVariant('${p.id}', '${safeVarId}')" style="flex:1; min-width:fit-content; border:none; padding:4px 7px; font-size:0.73rem; border-radius:4px; cursor:pointer; font-weight:700; ${isSel ? 'background:#0e254f; color:#fff; box-shadow:0 1px 2px rgba(0,0,0,0.12);' : 'background:transparent; color:#475569;'}">${swatch}${v.name}${vQty > 0 ? ` <span style="opacity:0.85;">(${vQty})</span>` : ''}</button>`;
+                        }).join('')}
+                    </div>
+                </div>
+            ` : '';
 
             return `
                 <div class="product-card" id="card-${p.id}">
@@ -1593,7 +1691,10 @@
                         <div class="card-specs-brief">
                             ${dimText ? `<span><i class="fa-solid fa-ruler-combined" style="color:#2563eb; font-size:0.7rem;"></i> ${dimText}</span>` : ''}
                             <span><i class="fa-solid fa-palette" style="color:#7c3aed; font-size:0.7rem;"></i> ${colorText}</span>
+                            ${sscType ? `<span style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:1px 6px; border-radius:4px;">${sscType}</span>` : ''}
                         </div>
+
+                        ${variantsHtml}
 
                         <div style="margin-bottom: 10px;">
                             <button type="button" class="btn-card-details" onclick="openProductSpecsModal('${p.id}')">
@@ -1695,7 +1796,8 @@
                 }
                 if (catalogSearchQuery) {
                     prods = prods.filter(p => {
-                        const hay = `${p.model || ''} ${p.category || ''} ${p.subcategory || p.subCategory || ''} ${p.colour || ''} ${p.size || ''} ${p.material || ''}`.toLowerCase();
+                        const varsHay = ((typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : []).map(v => v.name).join(' ');
+                        const hay = `${p.model || ''} ${p.category || ''} ${p.subcategory || p.subCategory || ''} ${p.colour || ''} ${p.size || ''} ${p.material || ''} ${varsHay}`.toLowerCase();
                         return hay.includes(catalogSearchQuery);
                     });
                 }
@@ -1867,6 +1969,15 @@
                     });
                 }
 
+                // 3. Available Product Options / Variants (if any)
+                const modalVars = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : [];
+                if (modalVars.length > 0) {
+                    rows.push({
+                        label: p.variantLabel || 'Available Options',
+                        value: modalVars.map(v => v.name).join(' • ')
+                    });
+                }
+
                 // Render rows
                 let tableHtml = rows.map(r => `
                     <tr style="border-bottom: 1px solid #f1f5f9;">
@@ -1875,13 +1986,15 @@
                     </tr>
                 `).join('');
 
-                // MRP Row in clean green
-                const mrpValue = specs.mrp || p.mrp || (p.price ? Math.round(p.price * 1.55) : null);
-                if (mrpValue) {
+                // Price Row (respects active option MRP / Custom Rate / Hide Price)
+                const specPriceInfo = calculateProductPrice(p);
+                const mrpValue = specPriceInfo.mrp;
+                if (mrpValue && !hidePrice) {
+                    const priceLabel = specPriceInfo.hasDiscount ? `Catalog Price${specPriceInfo.variantName ? ' (' + specPriceInfo.variantName + ')' : ''}` : `Maximum Retail Price (MRP)${specPriceInfo.variantName ? ' (' + specPriceInfo.variantName + ')' : ''}`;
                     tableHtml += `
                         <tr style="border-bottom: none; background: #f0fdf4; border-top: 1.5px solid #bbf7d0;">
-                            <td style="padding: 0.65rem 0.9rem; color: #0e254f; font-weight: 800; font-size: 0.86rem;">Maximum Retail Price (MRP)</td>
-                            <td style="padding: 0.65rem 0.9rem; color: #10b981; font-weight: 900; font-size: 1.22rem; text-align: right;">₹${Number(mrpValue).toLocaleString('en-IN')}</td>
+                            <td style="padding: 0.65rem 0.9rem; color: #0e254f; font-weight: 800; font-size: 0.86rem;">${priceLabel}</td>
+                            <td style="padding: 0.65rem 0.9rem; color: #10b981; font-weight: 900; font-size: 1.22rem; text-align: right;">₹${Number(specPriceInfo.finalPrice).toLocaleString('en-IN')}${specPriceInfo.hasDiscount ? ` <small style="text-decoration:line-through; color:#94a3b8; font-size:0.8rem;">₹${Number(mrpValue).toLocaleString('en-IN')}</small>` : ''}</td>
                         </tr>
                     `;
                 }
@@ -2089,29 +2202,49 @@
         }
         window.downloadAllOrderPhotos = downloadAllOrderPhotos;
 
-        // Cart / Quantity functions for cards
-        function updateCustomerQty(prodId, delta) {
-            const p = allProducts.find(item => item.id === prodId);
+        // Cart / Quantity functions for cards (supports per-variant Option quantities)
+        function updateCustomerQty(prodIdOrKey, delta) {
+            let baseProdId = prodIdOrKey;
+            let explicitVarId = null;
+            if (typeof prodIdOrKey === 'string' && prodIdOrKey.includes('::v::')) {
+                const parts = prodIdOrKey.split('::v::');
+                baseProdId = parts[0];
+                explicitVarId = parts[1] || null;
+            }
+            const p = allProducts.find(item => item.id === baseProdId);
             if (!p) return;
 
-            const current = customerOrder[prodId] ? customerOrder[prodId].qty : 0;
+            const varsList = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : [];
+            const activeVar = varsList.length > 0
+                ? (varsList.find(v => v.id === (explicitVarId || (window.catalogCardVariants && window.catalogCardVariants[p.id]))) || varsList[0])
+                : null;
+            const targetVarId = activeVar ? activeVar.id : null;
+            const orderKey = getCatalogOrderKey(p.id, targetVarId);
+
+            const current = customerOrder[orderKey] ? customerOrder[orderKey].qty : 0;
             const newQty = Math.max(0, current + delta);
 
-            const priceInfo = calculateProductPrice(p);
+            const priceInfo = calculateProductPrice(p, targetVarId);
             if (newQty > 0) {
-                customerOrder[prodId] = {
+                customerOrder[orderKey] = {
                     prod: p,
                     qty: newQty,
-                    rate: priceInfo.finalPrice
+                    rate: priceInfo.finalPrice,
+                    variantId: targetVarId,
+                    variantName: activeVar ? activeVar.name : '',
+                    variantLabel: p.variantLabel || 'Option'
                 };
             } else {
-                delete customerOrder[prodId];
+                delete customerOrder[orderKey];
             }
 
-            const inputEl = document.getElementById(`qty-input-${prodId}`);
-            if (inputEl) inputEl.value = newQty;
+            const inputEl = document.getElementById(`qty-input-${p.id}`);
+            if (inputEl && (!window.catalogCardVariants || !targetVarId || (window.catalogCardVariants[p.id] || varsList[0]?.id) === targetVarId)) {
+                inputEl.value = newQty;
+            }
 
             updateStickyOrderBar();
+            if (varsList.length > 0) renderCatalogProducts();
         }
 
         function updateStickyOrderBar() {
@@ -2162,8 +2295,8 @@
             let totalQty = 0;
             let grandTotal = 0;
 
-            const rowsHtml = keys.map(id => {
-                const item = customerOrder[id];
+            const rowsHtml = keys.map(orderKey => {
+                const item = customerOrder[orderKey];
                 const p = item.prod;
                 const specs = typeof getProductSpecs === 'function' ? getProductSpecs(p) : (p.specs || {});
                 const lineTotal = item.qty * item.rate;
@@ -2178,9 +2311,13 @@
                 const dimMm = specs.dimensionsMm || p.size || '';
                 const dimIn = specs.dimensionsInches || '';
                 const color = specs.colorFinish || p.colour || 'White';
+                const safeKey = String(orderKey).replace(/'/g, "\\'");
+                const optionBadgeHtml = item.variantName
+                    ? `<span style="display:inline-block; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 8px; border-radius:4px; font-weight:800; font-size:0.74rem; margin-top:4px;"><i class="fa-solid fa-layer-group" style="font-size:0.68rem;"></i> ${item.variantLabel || 'Option'}: ${item.variantName}</span>`
+                    : '';
 
                 return `
-                    <div class="order-item-row" id="order-row-${p.id}">
+                    <div class="order-item-row" id="order-row-${safeKey}">
                         <!-- Col 1: Photo & Save Photo link -->
                         <div style="display: flex; flex-direction: column; align-items: center; gap: 4px;">
                             <div style="width: 75px; height: 75px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; display: flex; align-items: center; justify-content: center; overflow: hidden;">
@@ -2199,6 +2336,7 @@
                             <div style="font-size: 0.74rem; font-weight: 700; color: #64748b; text-transform: uppercase; margin-top: 2px;">
                                 ${p.category || 'Luxury Bathware'}${p.subcategory ? ' • ' + p.subcategory : ''}
                             </div>
+                            ${optionBadgeHtml}
                             
                             <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; font-size: 0.74rem;">
                                 ${dimMm ? `<span style="background:#f1f5f9; padding:2px 7px; border-radius:4px; font-weight:600; color:#334155;"><i class="fa-solid fa-ruler-combined" style="color:#2563eb; font-size:0.68rem;"></i> ${dimMm}</span>` : ''}
@@ -2211,9 +2349,9 @@
                         <!-- Col 3 & 4: Quantity & Pricing -->
                         <div class="order-item-pricing-col" style="display: flex; align-items: center; gap: 14px;">
                             <div style="display: flex; align-items: center; border: 1.5px solid #cbd5e1; border-radius: 6px; background: #fff; overflow: hidden; height: 34px;">
-                                <button type="button" onclick="adjustOrderModalQty('${p.id}', -1)" style="width:30px; height:100%; border:none; background:#f8fafc; font-weight:800; cursor:pointer;">-</button>
+                                <button type="button" onclick="adjustOrderModalQty('${safeKey}', -1)" style="width:30px; height:100%; border:none; background:#f8fafc; font-weight:800; cursor:pointer;">-</button>
                                 <span style="width:36px; text-align:center; font-weight:800; font-size:0.9rem; color:#0e254f;">${item.qty}</span>
-                                <button type="button" onclick="adjustOrderModalQty('${p.id}', 1)" style="width:30px; height:100%; border:none; background:#f8fafc; font-weight:800; cursor:pointer;">+</button>
+                                <button type="button" onclick="adjustOrderModalQty('${safeKey}', 1)" style="width:30px; height:100%; border:none; background:#f8fafc; font-weight:800; cursor:pointer;">+</button>
                             </div>
 
                             <div style="text-align: right; min-width: 105px;">
@@ -2221,7 +2359,7 @@
                                 <div style="font-size: 0.72rem; color: #64748b; font-weight: 600;">${hidePrice ? '' : '@ ₹' + item.rate.toLocaleString('en-IN') + ' / pc'}</div>
                             </div>
 
-                            <button type="button" onclick="removeOrderItem('${p.id}')" style="background:none; border:none; color:#ef4444; cursor:pointer; font-size:1rem; padding:4px;" title="Remove product">
+                            <button type="button" onclick="removeOrderItem('${safeKey}')" style="background:none; border:none; color:#ef4444; cursor:pointer; font-size:1rem; padding:4px;" title="Remove product">
                                 <i class="fa-regular fa-trash-can"></i>
                             </button>
                         </div>
@@ -2234,16 +2372,16 @@
             document.getElementById('order-modal-grand-total').innerText = hidePrice ? 'Price on Request' : `₹${grandTotal.toLocaleString('en-IN')}`;
         }
 
-        function adjustOrderModalQty(prodId, delta) {
-            updateCustomerQty(prodId, delta);
+        function adjustOrderModalQty(orderKey, delta) {
+            updateCustomerQty(orderKey, delta);
             renderOrderSummaryTable();
         }
         window.adjustOrderModalQty = adjustOrderModalQty;
 
-        function removeOrderItem(prodId) {
-            delete customerOrder[prodId];
-            const inputEl = document.getElementById(`qty-input-${prodId}`);
-            if (inputEl) inputEl.value = 0;
+        function removeOrderItem(orderKey) {
+            const item = customerOrder[orderKey];
+            delete customerOrder[orderKey];
+            if (item && item.prod) renderCatalogProducts();
             updateStickyOrderBar();
             renderOrderSummaryTable();
         }
@@ -2297,6 +2435,7 @@
                                 ${p.category || 'Luxury Bathware'}${p.subcategory ? ' • ' + p.subcategory : ''} • ${p.grade || 'Premium'}
                             </div>
                             <div style="margin-top: 4px; font-size: 7.5pt; color: #334155; line-height: 1.4;">
+                                ${item.variantName ? `<div><strong style="color:#1d4ed8;">${item.variantLabel || 'Selected Option'}:</strong> <b>${item.variantName}</b></div>` : ''}
                                 ${dimMm ? `<div><strong style="color:#0e254f;">Dimensions:</strong> ${dimMm} ${dimIn ? '(' + dimIn + ')' : ''}</div>` : ''}
                                 <div><strong style="color:#0e254f;">Color / Finish:</strong> ${color}</div>
                                 ${specs.flushingSystem ? `<div><strong style="color:#0e254f;">Flushing:</strong> ${specs.flushingSystem}</div>` : ''}
@@ -2445,6 +2584,7 @@
                 grandQty += item.qty;
 
                 msg += `${idx + 1}. *${p.model}* (${p.category || ''})\n`;
+                if (item.variantName) msg += `   ${item.variantLabel || 'Option'}: *${item.variantName}*\n`;
                 if (p.colour) msg += `   Color: ${p.colour}\n`;
                 if (p.size) msg += `   Size: ${p.size}\n`;
                 msg += `   Qty: *${item.qty} pcs*`;
