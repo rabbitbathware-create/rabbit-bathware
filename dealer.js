@@ -1587,13 +1587,7 @@ function renderDealerGradePills() {
             return true;
         });
 
-        const gradeConfigs = {
-            'Premium': { icon: '⭐', label: 'Premium' },
-            'ROK': { icon: '🔹', label: 'ROK' },
-            'STD': { icon: '🔸', label: 'STD' },
-            'Commercial': { icon: '🔻', label: 'Commercial' }
-        };
-
+        const gListDynamic = (typeof getQualityGradesList === 'function') ? getQualityGradesList() : [{ name: 'Premium', icon: '⭐' }];
         let pillsHtml = `
             <button class="dealer-cat-pill ${activeGradeFilter === 'all' ? 'active' : ''}" style="font-size:0.75rem; padding:0.25rem 0.65rem;" onclick="filterDealerGrade('all')">
                 All Grades <span style="font-size:0.68rem; opacity:0.8;">(${prodsInScope.length})</span>
@@ -1601,12 +1595,15 @@ function renderDealerGradePills() {
         `;
 
         allowedGrades.forEach(g => {
-            const cfg = gradeConfigs[g] || { icon: '🏷️', label: g };
-            const count = prodsInScope.filter(p => (p.grade || 'Premium') === g).length;
-            const isActive = (activeGradeFilter === g);
+            const gMatch = gListDynamic.find(x => x.name.toLowerCase() === String(g).toLowerCase());
+            const cfg = gMatch || (typeof getQualityGradeConfig === 'function' ? getQualityGradeConfig(g) : { name: g, icon: '🏷️' });
+            const labelName = cfg.name || g;
+            const iconChar = cfg.icon || '🏷️';
+            const count = prodsInScope.filter(p => String(p.grade || 'Premium').toLowerCase() === String(g).toLowerCase()).length;
+            const isActive = (activeGradeFilter.toLowerCase() === String(g).toLowerCase());
             pillsHtml += `
-                <button class="dealer-cat-pill ${isActive ? 'active' : ''}" style="font-size:0.75rem; padding:0.25rem 0.65rem;" onclick="filterDealerGrade('${g}')">
-                    ${cfg.icon} ${cfg.label} <span style="font-size:0.68rem; opacity:0.8;">(${count})</span>
+                <button class="dealer-cat-pill ${isActive ? 'active' : ''}" style="font-size:0.75rem; padding:0.25rem 0.65rem;" onclick="filterDealerGrade('${String(g).replace(/'/g, "\\'")}')">
+                    ${iconChar} ${labelName} <span style="font-size:0.68rem; opacity:0.8;">(${count})</span>
                 </button>
             `;
         });
@@ -1809,11 +1806,10 @@ function renderDealerGradePills() {
 
                 const gradeBadgeHtml = (() => {
                     const g = p.grade || 'Premium';
-                    if (!hasMultiGrades && g === 'Premium') return '';
-                    if (g === 'Commercial') return `<span style="display:inline-block; font-size:0.68rem; font-weight:800; background:#fee2e2; color:#dc2626; border:1px solid #fca5a5; border-radius:4px; padding:1px 6px;">🔻 Commercial</span>`;
-                    if (g === 'STD') return `<span style="display:inline-block; font-size:0.68rem; font-weight:800; background:#ffedd5; color:#c2410c; border:1px solid #fdba74; border-radius:4px; padding:1px 6px;">🔸 STD</span>`;
-                    if (g === 'ROK') return `<span style="display:inline-block; font-size:0.68rem; font-weight:800; background:#f0fdf4; color:#16a34a; border:1px solid #bbf7d0; border-radius:4px; padding:1px 6px;">🔹 ROK</span>`;
-                    return `<span style="display:inline-block; font-size:0.68rem; font-weight:800; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; border-radius:4px; padding:1px 6px;">⭐ Premium</span>`;
+                    if (!hasMultiGrades && g.toLowerCase() === 'premium') return '';
+                    return (typeof getQualityGradeBadgeHtml === 'function')
+                        ? getQualityGradeBadgeHtml(g, '0.68rem')
+                        : `<span style="display:inline-block; font-size:0.68rem; font-weight:800; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; border-radius:4px; padding:1px 6px;">⭐ ${g}</span>`;
                 })();
 
                 const materialSpecBadge = p.material ? `<span style="display:inline-block; font-size:0.68rem; font-weight:600; color:#475569; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:4px; padding:1px 6px;" title="Material Specification"><i class="fa-solid fa-shapes" style="font-size:0.6rem; color:#94a3b8;"></i> ${p.material}</span>` : '';

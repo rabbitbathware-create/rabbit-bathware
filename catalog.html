@@ -13,7 +13,7 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
     
     <!-- BMS Core Shared State & Specifications Engine -->
-    <script src="core.js?v=5.1.2"></script>
+    <script src="core.js?v=5.1.3"></script>
 
     <style>
         :root {
@@ -1349,6 +1349,17 @@
                     }
                 });
 
+                targetDb.ref('bms_state/qualityGrades').on('value', gSnap => {
+                    const gVal = gSnap ? gSnap.val() : null;
+                    if (gVal) {
+                        const list = Array.isArray(gVal) ? gVal.filter(Boolean) : Object.values(gVal).filter(Boolean);
+                        if (list.length > 0 && typeof state !== 'undefined' && state) {
+                            state.qualityGrades = list;
+                            if (allProducts.length > 0) renderCatalogProducts();
+                        }
+                    }
+                });
+
                 targetDb.ref('bms_state/deletedProductIds').on('value', delSnap => {
                     latestDeleted = delSnap ? delSnap.val() : null;
                     if (latestRawProducts) applyCatalogFirebaseProducts(latestRawProducts, latestDeleted);
@@ -1631,7 +1642,9 @@
             const activeOrderKey = getCatalogOrderKey(p.id, activeVarId);
             const currentQty = customerOrder[activeOrderKey] ? customerOrder[activeOrderKey].qty : 0;
             const grade = (p.grade || 'Premium').toUpperCase();
+            const gradeCfg = (typeof getQualityGradeConfig === 'function') ? getQualityGradeConfig(p.grade || 'Premium') : null;
             const isRok = grade === 'ROK' || grade.includes('RUSTIC');
+            const badgeStyleInline = (gradeCfg && grade !== 'PREMIUM') ? `style="background:${gradeCfg.bg}; color:${gradeCfg.color}; border:1px solid ${gradeCfg.border};"` : '';
 
             let priceHtml = '';
             if (hidePrice) {
@@ -1681,7 +1694,7 @@
                 <div class="product-card" id="card-${p.id}">
                     <div class="card-img-wrap" onclick="openProductSpecsModal('${p.id}')" title="Click to view full technical specifications &amp; CAD">
                         ${imgTag}
-                        <span class="grade-badge ${isRok ? 'rok' : ''}">${grade}</span>
+                        <span class="grade-badge ${isRok ? 'rok' : ''}" ${badgeStyleInline}>${gradeCfg ? gradeCfg.icon + ' ' : ''}${grade}</span>
                     </div>
 
                     <div class="card-info">

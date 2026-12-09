@@ -896,6 +896,12 @@ function normalizeLoadedState(targetState) {
     if (!targetState.categories || targetState.categories.length === 0) {
         targetState.categories = Object.keys(DEFAULT_CATEGORY_TREE);
     }
+    if (targetState.qualityGrades && !Array.isArray(targetState.qualityGrades) && typeof targetState.qualityGrades === 'object') {
+        targetState.qualityGrades = Object.values(targetState.qualityGrades).filter(Boolean);
+    }
+    if (!targetState.qualityGrades || !Array.isArray(targetState.qualityGrades) || targetState.qualityGrades.length === 0) {
+        targetState.qualityGrades = JSON.parse(JSON.stringify(DEFAULT_QUALITY_GRADES));
+    }
     if (!targetState.categoryTree || Object.keys(targetState.categoryTree).length === 0) {
         targetState.categoryTree = DEFAULT_CATEGORY_TREE;
     }
@@ -1780,7 +1786,7 @@ function pushSectionsToFirebase(sectionsArr = [], fromFlush = false) {
         const sectionData = {};
         const snapKeys = queuedSecs.length > 0
             ? queuedSecs.filter(k => k && k !== 'products')
-            : ['categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta', 'merchants', 'ledger', 'offers', 'settings', 'homeBanners', 'homeCategoryCards'];
+            : ['categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta', 'qualityGrades', 'merchants', 'ledger', 'offers', 'settings', 'homeBanners', 'homeCategoryCards'];
         snapKeys.forEach(k => {
             if (state && state[k] !== undefined) {
                 sectionData[k] = JSON.parse(JSON.stringify(state[k]));
@@ -1834,7 +1840,7 @@ function pushSectionsToFirebase(sectionsArr = [], fromFlush = false) {
         // General Admin save without explicit section list: push non-product sections safely
         // ('products' is NEVER blindly overwritten by unrelated saves — products use atomic cloudSaveProduct/cloudPatchProduct)
         const childKeys = [
-            'categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta',
+            'categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta', 'qualityGrades',
             'merchants', 'ledger', 'offers', 'settings',
             'homeBanners', 'homeCategoryCards', 'dealerActivities', 'otpRequests',
             'deletedProductIds', 'deletedMerchantIds', 'deletedOrderIds', 'deletedDealerRequestIds'
@@ -2045,18 +2051,73 @@ function migrateProductCategories() {
     });
 }
 
-// Quality Grade definitions
-const QUALITY_GRADES = ['Premium', 'ROK', 'STD', 'Commercial'];
+// Dynamic Quality Grade definitions & shared helpers
+const DEFAULT_QUALITY_GRADES = [
+    { name: 'Premium', sublabel: 'પ્રીમિયમ - શોરૂમ', icon: '⭐', bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe', locked: true },
+    { name: 'ROK', sublabel: 'સ્ટાન્ડર્ડ', icon: '🔹', bg: '#f0fdf4', color: '#16a34a', border: '#bbf7d0', locked: false },
+    { name: 'STD', sublabel: 'પ્રોજેક્ટ લૉટ', icon: '🔸', bg: '#ffedd5', color: '#c2410c', border: '#fed7aa', locked: false },
+    { name: 'Commercial', sublabel: 'કોમર્શિયલ', icon: '🔻', bg: '#fee2e2', color: '#dc2626', border: '#fca5a5', locked: false }
+];
+window.DEFAULT_QUALITY_GRADES = DEFAULT_QUALITY_GRADES;
+
+const QUALITY_GRADES = DEFAULT_QUALITY_GRADES.map(g => g.name);
 window.QUALITY_GRADES = QUALITY_GRADES;
 
-// Helper: Get allowed grades for a merchant (default is Premium only for public/guest)
-function getMerchantAllowedGrades(merchant) {
-    if (!merchant || !merchant.allowedGrades || !Array.isArray(merchant.allowedGrades) || merchant.allowedGrades.length === 0) {
-        return ['Premium'];
+function getQualityGradesList() {
+    const base = (typeof state !== 'undefined' && state && Array.isArray(state.qualityGrades) && state.qualityGrades.length > 0)
+        ? state.qualityGrades.filter(g => g && g.name && String(g.name).trim() !== '')
+        : DEFAULT_QUALITY_GRADES;
+    const list = base.map(g => ({
+        name: String(g.name).trim(),
+        sublabel: g.sublabel ? String(g.sublabel).trim() : '',
+        icon: g.icon || '🏷️',
+        bg: g.bg || '#f3e8ff',
+        color: g.color || '#7e22ce',
+        border: g.border || '#d8b4fe',
+        locked: !!g.locked
+    }));
+    // Auto-include any legacy/unlisted grade name referenced by existing products
+    if (typeof state !== 'undefined' && state && Array.isArray(state.products)) {
+        const known = new Set(list.map(x => x.name.toLowerCase()));
+        state.products.forEach(p => {
+            const pg = p && p.grade ? String(p.grade).trim() : '';
+            if (pg && !known.has(pg.toLowerCase())) {
+                known.add(pg.toLowerCase());
+                list.push({ name: pg, sublabel: '', icon: '🏷️', bg: '#f3e8ff', color: '#7e22ce', border: '#d8b4fe', locked: false });
+            }
+        });
     }
-    // Always include Premium
-    if (!merchant.allowedGrades.includes('Premium')) {
-        return ['Premium', ...merchant.allowedGrades];
+    window.QUALITY_GRADES = list.map(g => g.name);
+    return list;
+}
+window.getQualityGradesList = getQualityGradesList;
+
+function getQualityGradeConfig(gradeName) {
+    const target = String(gradeName || '').trim();
+    const list = getQualityGradesList();
+    if (!target) return list[0] || DEFAULT_QUALITY_GRADES[0];
+    const found = list.find(g => g.name.toLowerCase() === target.toLowerCase());
+    if (found) return found;
+    return { name: target, sublabel: '', icon: '🏷️', bg: '#f3e8ff', color: '#7e22ce', border: '#d8b4fe', locked: false };
+}
+window.getQualityGradeConfig = getQualityGradeConfig;
+
+function getQualityGradeBadgeHtml(gradeName, fontSize = '0.72rem') {
+    const cfg = getQualityGradeConfig(gradeName || (getQualityGradesList()[0] && getQualityGradesList()[0].name) || 'Premium');
+    const safeName = String(cfg.name || 'Premium').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return `<span class="badge" style="display:inline-block; background:${cfg.bg}; color:${cfg.color}; border:1px solid ${cfg.border}; font-weight:800; font-size:${fontSize}; border-radius:4px; padding:1px 6px;">${cfg.icon} ${safeName}</span>`;
+}
+window.getQualityGradeBadgeHtml = getQualityGradeBadgeHtml;
+
+// Helper: Get allowed grades for a merchant (always includes primary/first grade such as Premium)
+function getMerchantAllowedGrades(merchant) {
+    const gradesList = getQualityGradesList();
+    const defaultPrimary = (gradesList[0] && gradesList[0].name) ? gradesList[0].name : 'Premium';
+    if (!merchant || !merchant.allowedGrades || !Array.isArray(merchant.allowedGrades) || merchant.allowedGrades.length === 0) {
+        return [defaultPrimary];
+    }
+    if (!merchant.allowedGrades.some(g => String(g || '').toLowerCase() === defaultPrimary.toLowerCase())) {
+        return [defaultPrimary, ...merchant.allowedGrades];
     }
     return merchant.allowedGrades;
 }
@@ -2065,9 +2126,11 @@ window.getMerchantAllowedGrades = getMerchantAllowedGrades;
 // Helper: Check if a product's quality grade is allowed for a merchant
 function isProductGradeAllowed(merchant, prod) {
     if (!prod) return false;
-    const prodGrade = prod.grade || 'Premium';
+    const gradesList = getQualityGradesList();
+    const defaultPrimary = (gradesList[0] && gradesList[0].name) ? gradesList[0].name : 'Premium';
+    const prodGrade = prod.grade || defaultPrimary;
     const allowed = getMerchantAllowedGrades(merchant);
-    return allowed.includes(prodGrade);
+    return allowed.some(g => String(g || '').trim().toLowerCase() === String(prodGrade).trim().toLowerCase());
 }
 window.isProductGradeAllowed = isProductGradeAllowed;
 
@@ -3264,11 +3327,9 @@ function getHSNCodeForCategory(cat) {
 }
 
 function getGradeBadgeStyleHTML(grade) {
-    if (grade === 'Premium') return `<span style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; padding:1px 5px; border-radius:3px; font-weight:700; font-size:11px;">⭐ Premium</span>`;
-    if (grade === 'ROK') return `<span style="background:#e0f2fe; color:#0369a1; border:1px solid #bae6fd; padding:1px 5px; border-radius:3px; font-weight:700; font-size:11px;">🔹 ROK</span>`;
-    if (grade === 'STD') return `<span style="background:#ffedd5; color:#c2410c; border:1px solid #fed7aa; padding:1px 5px; border-radius:3px; font-weight:700; font-size:11px;">🔸 STD</span>`;
-    if (grade === 'Commercial') return `<span style="background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; padding:1px 5px; border-radius:3px; font-weight:700; font-size:11px;">🔻 Commercial</span>`;
-    return `<span style="background:#f1f5f9; color:#475569; padding:1px 5px; border-radius:3px; font-weight:600; font-size:11px;">${grade || 'Standard'}</span>`;
+    return (typeof getQualityGradeBadgeHtml === 'function')
+        ? getQualityGradeBadgeHtml(grade || 'Standard', '11px')
+        : `<span style="background:#f1f5f9; color:#475569; padding:1px 5px; border-radius:3px; font-weight:600; font-size:11px;">${grade || 'Standard'}</span>`;
 }
 
 function printGSTInvoice(orderId) {

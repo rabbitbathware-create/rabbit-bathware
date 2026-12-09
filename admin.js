@@ -746,10 +746,10 @@ function renderDashboard() {
             const g = item.grade || 'Premium';
             
             if (gradeQty[g] !== undefined) gradeQty[g] += qty;
-            else gradeQty['Premium'] += qty;
+            else gradeQty[g] = qty;
 
             if (gradeRev[g] !== undefined) gradeRev[g] += itemRev;
-            else gradeRev['Premium'] += itemRev;
+            else gradeRev[g] = itemRev;
 
             totalGradePcsSold += qty;
             totalGradeRevenue += itemRev;
@@ -1038,18 +1038,30 @@ function renderStockTable() {
     const catBtn = document.querySelector("#stock-category-filters .cat-btn.active");
     const activeCat = catBtn ? catBtn.getAttribute("data-category") : "all";
 
-    // Bind stock grade filter pills if present
-    const stockGradeBtns = document.querySelectorAll("#stock-grade-filters .cat-btn");
-    stockGradeBtns.forEach(btn => {
-        if (!btn.dataset.bound) {
-            btn.dataset.bound = "true";
+    // Populate & bind stock grade filter pills dynamically from getQualityGradesList()
+    const stockGradeBox = document.getElementById("stock-grade-filters");
+    const isStaffRole = window.location.pathname.includes("staff.html") || document.title.includes("Staff");
+    if (stockGradeBox) {
+        const prevGradeBtn = stockGradeBox.querySelector(".cat-btn.active");
+        const prevGrade = prevGradeBtn ? prevGradeBtn.getAttribute("data-grade") : "all";
+        const gList = (typeof getQualityGradesList === 'function') ? getQualityGradesList() : [{ name: 'Premium', icon: '⭐' }, { name: 'ROK', icon: '🔹' }, { name: 'STD', icon: '🔸' }, { name: 'Commercial', icon: '🔻' }];
+        const activeGradeVal = (prevGrade === 'all' || gList.some(x => x.name === prevGrade)) ? prevGrade : 'all';
+        let gHtml = `<button type="button" class="cat-btn ${activeGradeVal === 'all' ? 'active' : ''}" data-grade="all" style="font-size:0.75rem; padding:0.25rem 0.6rem;">All Grades</button>`;
+        gList.forEach(g => {
+            gHtml += `<button type="button" class="cat-btn ${activeGradeVal === g.name ? 'active' : ''}" data-grade="${escHtmlAttr(g.name)}" style="font-size:0.75rem; padding:0.25rem 0.6rem;">${g.icon} ${escHtmlAttr(g.name)}</button>`;
+        });
+        if (!isStaffRole) {
+            gHtml += `<button type="button" class="btn btn-secondary" onclick="openGradeManagerModal()" style="font-size:0.72rem; padding:0.22rem 0.55rem; margin-left:0.2rem; font-weight:700;" title="Add new Grade or rename existing Grade"><i class="fa-solid fa-gear"></i> Grades</button>`;
+        }
+        stockGradeBox.innerHTML = gHtml;
+        stockGradeBox.querySelectorAll(".cat-btn").forEach(btn => {
             btn.addEventListener("click", () => {
-                stockGradeBtns.forEach(b => b.classList.remove("active"));
+                stockGradeBox.querySelectorAll(".cat-btn").forEach(b => b.classList.remove("active"));
                 btn.classList.add("active");
                 renderStockTable();
             });
-        }
-    });
+        });
+    }
     const activeGradeBtn = document.querySelector("#stock-grade-filters .cat-btn.active");
     const activeGrade = activeGradeBtn ? activeGradeBtn.getAttribute("data-grade") : "all";
 
@@ -1124,13 +1136,9 @@ function renderStockTable() {
         const orderBadge = '<span style="font-size:0.7rem; color:#94a3b8; margin-right:0.3rem;">#' + (p.displayOrder || 100) + '</span>';
         const subCatText = (p.subcategory || p.subCategory) ? '<br><small style="color:#64748b; font-size:0.75rem;">' + (p.subcategory || p.subCategory) + (p.finishType ? ' • ' + p.finishType : '') + '</small>' : '';
 
-        const gradeBadge = (() => {
-            const g = p.grade || 'Premium';
-            if (g === 'Commercial') return `<span class="badge" style="background:#fee2e2; color:#dc2626; border:1px solid #fca5a5; font-weight:800; font-size:0.75rem;">🔻 Commercial</span>`;
-            if (g === 'STD') return `<span class="badge" style="background:#ffedd5; color:#c2410c; border:1px solid #fdba74; font-weight:800; font-size:0.75rem;">🔸 STD</span>`;
-            if (g === 'ROK') return `<span class="badge" style="background:#f0fdf4; color:#16a34a; border:1px solid #bbf7d0; font-weight:800; font-size:0.75rem;">🔹 ROK</span>`;
-            return `<span class="badge" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; font-weight:800; font-size:0.75rem;">⭐ Premium</span>`;
-        })();
+        const gradeBadge = (typeof getQualityGradeBadgeHtml === 'function')
+            ? getQualityGradeBadgeHtml(p.grade || 'Premium', '0.75rem')
+            : `<span class="badge" style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; font-weight:800; font-size:0.75rem;">⭐ ${escHtmlAttr(p.grade || 'Premium')}</span>`;
         const materialSpecText = p.material ? `<br><small style="color:#475569; font-weight:600; font-size:0.72rem;"><i class="fa-solid fa-shapes" style="font-size:0.65rem; color:#94a3b8;"></i> ${p.material}</small>` : '';
 
         let rateColumnsHtml = '';
@@ -1510,7 +1518,9 @@ function openAddProductModal() {
     if (document.getElementById("stock-finish-type")) {
         document.getElementById("stock-finish-type").value = "";
     }
-    if (document.getElementById("stock-grade")) {
+    if (typeof populateStockGradeDropdown === 'function') {
+        populateStockGradeDropdown("Premium");
+    } else if (document.getElementById("stock-grade")) {
         document.getElementById("stock-grade").value = "Premium";
     }
     if (document.getElementById("stock-material")) {
@@ -1598,7 +1608,9 @@ function openEditProductModal(id) {
     if (document.getElementById("stock-availability-mode")) {
         document.getElementById("stock-availability-mode").value = p.availabilityMode || (p.asPerOrder ? "order" : "stock");
     }
-    if (document.getElementById("stock-grade")) {
+    if (typeof populateStockGradeDropdown === 'function') {
+        populateStockGradeDropdown(p.grade || "Premium");
+    } else if (document.getElementById("stock-grade")) {
         document.getElementById("stock-grade").value = p.grade || "Premium";
     }
     if (document.getElementById("stock-material")) {
@@ -2292,10 +2304,10 @@ const isStaff = document.title.includes('Staff') || window.location.pathname.inc
             : 'None';
 
         const allowedGradesHtml = (m.allowedGrades || ['Premium', 'ROK']).map(g => {
-            if (g === 'Commercial') return `<span style="font-size:0.68rem; padding:0.1rem 0.35rem; border-radius:3px; background:#fee2e2; color:#dc2626; font-weight:700;">\uD83D\uDD3B Commercial</span>`;
-            if (g === 'STD') return `<span style="font-size:0.68rem; padding:0.1rem 0.35rem; border-radius:3px; background:#ffedd5; color:#c2410c; font-weight:700;">\uD83D\uDD38 STD</span>`;
-            if (g === 'ROK') return `<span style="font-size:0.68rem; padding:0.1rem 0.35rem; border-radius:3px; background:#f0fdf4; color:#16a34a; font-weight:700;">\uD83D\uDD39 ROK</span>`;
-            return `<span style="font-size:0.68rem; padding:0.1rem 0.35rem; border-radius:3px; background:#eff6ff; color:#1d4ed8; font-weight:700;">\u2B50 Premium</span>`;
+            if (typeof getQualityGradeBadgeHtml === 'function') {
+                return getQualityGradeBadgeHtml(g, '0.68rem');
+            }
+            return `<span style="font-size:0.68rem; padding:0.1rem 0.35rem; border-radius:3px; background:#eff6ff; color:#1d4ed8; font-weight:700;">⭐ ${g}</span>`;
         }).join(' ');
 
         const card = document.createElement("div");
@@ -2509,10 +2521,8 @@ function handleNewMerchant(e) {
     const creditDaysEl = document.getElementById("merchant-credit-days");
     const creditDays = creditDaysEl ? (parseInt(creditDaysEl.value, 10) || 30) : 30;
 
-    const allowedGrades = ['Premium'];
-    if (document.getElementById("merchant-grade-rok") && document.getElementById("merchant-grade-rok").checked) allowedGrades.push('ROK');
-    if (document.getElementById("merchant-grade-std") && document.getElementById("merchant-grade-std").checked) allowedGrades.push('STD');
-    if (document.getElementById("merchant-grade-commercial") && document.getElementById("merchant-grade-commercial").checked) allowedGrades.push('Commercial');
+    const allowedGrades = getCheckedPartyGradesFromDOM('merchant-grades-list', ['Premium']);
+    if (allowedGrades.length === 0) allowedGrades.push('Premium');
 
     state.merchants.push({
         id: "merch-" + Date.now(),
@@ -3483,19 +3493,25 @@ function renderOrderCatalog() {
         return;
     }
 
-    // Bind grade filter buttons
-    const gradeBtns = document.querySelectorAll("#order-grade-filters .cat-btn");
-    gradeBtns.forEach(btn => {
-        if (!btn.dataset.bound) {
-            btn.dataset.bound = "true";
+    // Populate & bind New Order grade filter buttons dynamically
+    const orderGradeBox = document.getElementById("order-grade-filters");
+    if (orderGradeBox) {
+        const gList = (typeof getQualityGradesList === 'function') ? getQualityGradesList() : [{ name: 'Premium', icon: '⭐' }, { name: 'ROK', icon: '🔹' }, { name: 'STD', icon: '🔸' }, { name: 'Commercial', icon: '🔻' }];
+        if (orderActiveGrade !== 'all' && !gList.some(x => x.name === orderActiveGrade)) orderActiveGrade = 'all';
+        let oHtml = `<button type="button" class="cat-btn ${orderActiveGrade === 'all' ? 'active' : ''}" data-grade="all" style="font-size:0.75rem; padding:0.25rem 0.6rem;">All Grades</button>`;
+        gList.forEach(g => {
+            oHtml += `<button type="button" class="cat-btn ${orderActiveGrade === g.name ? 'active' : ''}" data-grade="${escHtmlAttr(g.name)}" style="font-size:0.75rem; padding:0.25rem 0.6rem;">${g.icon} ${escHtmlAttr(g.name)}</button>`;
+        });
+        orderGradeBox.innerHTML = oHtml;
+        orderGradeBox.querySelectorAll(".cat-btn").forEach(btn => {
             btn.addEventListener("click", () => {
-                gradeBtns.forEach(b => b.classList.remove("active"));
+                orderGradeBox.querySelectorAll(".cat-btn").forEach(b => b.classList.remove("active"));
                 btn.classList.add("active");
                 orderActiveGrade = btn.getAttribute("data-grade") || "all";
                 renderOrderCatalog();
             });
-        }
-    });
+        });
+    }
 
     let prods = (state.products || []).filter(p => p && p.isHidden !== true);
     // Only products permitted for this merchant
@@ -3553,13 +3569,9 @@ const isStaff = document.title.includes('Staff') || window.location.pathname.inc
             dualCartSummary = `<div style="font-size:0.68rem; color:#1d4ed8; background:#eff6ff; padding:2px 6px; border-radius:4px; margin-top:3px; font-weight:700;">Cart: ${parts.join(' + ')}</div>`;
         }
 
-        const gradeBadge = (() => {
-            const g = p.grade || 'Premium';
-            if (g === 'Commercial') return `<span style="display:inline-block; font-size:0.65rem; color:#dc2626; background:#fee2e2; border:1px solid #fca5a5; border-radius:3px; padding:1px 4px; font-weight:700;">\uD83D\uDD3B Commercial</span>`;
-            if (g === 'STD') return `<span style="display:inline-block; font-size:0.65rem; color:#c2410c; background:#ffedd5; border:1px solid #fdba74; border-radius:3px; padding:1px 4px; font-weight:700;">\uD83D\uDD38 STD</span>`;
-            if (g === 'ROK') return `<span style="display:inline-block; font-size:0.65rem; color:#16a34a; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:3px; padding:1px 4px; font-weight:700;">\uD83D\uDD39 ROK</span>`;
-            return `<span style="display:inline-block; font-size:0.65rem; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:3px; padding:1px 4px; font-weight:700;">\u2B50 Premium</span>`;
-        })();
+        const gradeBadge = (typeof getQualityGradeBadgeHtml === 'function')
+            ? getQualityGradeBadgeHtml(p.grade || 'Premium', '0.65rem')
+            : `<span style="display:inline-block; font-size:0.65rem; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:3px; padding:1px 4px; font-weight:700;">\u2B50 ${p.grade || 'Premium'}</span>`;
         const materialSpecText = p.material ? `${p.material} | ` : '';
 
         const variantToggleHtml = varsList.length > 0 ? `
@@ -7644,12 +7656,9 @@ const isStaff = document.title.includes('Staff') || window.location.pathname.inc
             if (document.getElementById("pdetail-allow-offers")) document.getElementById("pdetail-allow-offers").checked = (m.allowOffers === true);
             if (document.getElementById("pdetail-bill-pct")) document.getElementById("pdetail-bill-pct").value = (m.billPercentage !== undefined && m.billPercentage !== null) ? m.billPercentage : 50;
 
-            // Allowed quality grades checkboxes
+            // Allowed quality grades checkboxes (rendered dynamically)
             const allowed = m.allowedGrades || ['Premium', 'ROK'];
-            if (document.getElementById("pdetail-grade-premium")) document.getElementById("pdetail-grade-premium").checked = true;
-            if (document.getElementById("pdetail-grade-rok")) document.getElementById("pdetail-grade-rok").checked = allowed.includes('ROK');
-            if (document.getElementById("pdetail-grade-std")) document.getElementById("pdetail-grade-std").checked = allowed.includes('STD');
-            if (document.getElementById("pdetail-grade-commercial")) document.getElementById("pdetail-grade-commercial").checked = allowed.includes('Commercial');
+            renderPartyGradeCheckboxes('pdetail-grades-list', 'pdetail-grade-chk', allowed);
         } catch (fieldErr) {
             console.error("Error setting party modal profile fields:", fieldErr);
         }
@@ -7765,11 +7774,8 @@ function savePartyDetails(e) {
         m.billPercentage = parseFloat(document.getElementById("pdetail-bill-pct").value) || 50;
     }
 
-    const allowedGrades = ['Premium'];
-    if (document.getElementById("pdetail-grade-rok") && document.getElementById("pdetail-grade-rok").checked) allowedGrades.push('ROK');
-    if (document.getElementById("pdetail-grade-std") && document.getElementById("pdetail-grade-std").checked) allowedGrades.push('STD');
-    if (document.getElementById("pdetail-grade-commercial") && document.getElementById("pdetail-grade-commercial").checked) allowedGrades.push('Commercial');
-    m.allowedGrades = allowedGrades;
+    const gListPrimary = (typeof getQualityGradesList === 'function' && getQualityGradesList()[0]) ? getQualityGradesList()[0].name : 'Premium';
+    m.allowedGrades = getCheckedPartyGradesFromDOM('pdetail-grades-list', [gListPrimary]);
 
     const allowedPrivateCats = [];
     document.querySelectorAll(".pdetail-private-cat-chk:checked").forEach(chk => {
@@ -10911,3 +10917,319 @@ function submitResetAdminPin() {
     renderDashboard();
     updateLiveClock();
 }
+
+// ============================================================
+// DYNAMIC QUALITY GRADE MANAGER (ADD / SAFE RENAME / DELETE)
+// ============================================================
+const GRADE_COLOR_PRESETS = [
+    { label: 'Blue (Premium)', bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe' },
+    { label: 'Green (Standard)', bg: '#f0fdf4', color: '#16a34a', border: '#bbf7d0' },
+    { label: 'Orange (Project)', bg: '#ffedd5', color: '#c2410c', border: '#fed7aa' },
+    { label: 'Red (Commercial)', bg: '#fee2e2', color: '#dc2626', border: '#fca5a5' },
+    { label: 'Purple (Luxury)', bg: '#f3e8ff', color: '#7e22ce', border: '#d8b4fe' },
+    { label: 'Gold (Special)', bg: '#fef3c7', color: '#b45309', border: '#fde68a' },
+    { label: 'Teal (Export)', bg: '#ccfbf1', color: '#0f766e', border: '#99f6e4' }
+];
+
+function populateStockGradeDropdown(selectedGrade = null) {
+    const sel = document.getElementById("stock-grade");
+    if (!sel || sel.tagName !== 'SELECT') return;
+    const gList = (typeof getQualityGradesList === 'function') ? getQualityGradesList() : [{ name: 'Premium', sublabel: 'પ્રીમિયમ - શોરૂમ', icon: '⭐' }];
+    const current = selectedGrade || sel.value || (gList[0] ? gList[0].name : 'Premium');
+    sel.innerHTML = gList.map(g => {
+        const desc = g.sublabel ? ` (${g.sublabel})` : '';
+        return `<option value="${escHtmlAttr(g.name)}">${g.icon} ${escHtmlAttr(g.name)}${escHtmlAttr(desc)}</option>`;
+    }).join('');
+    const matched = gList.find(g => g.name.toLowerCase() === String(current).toLowerCase());
+    if (matched) sel.value = matched.name;
+    else if (gList[0]) sel.value = gList[0].name;
+}
+window.populateStockGradeDropdown = populateStockGradeDropdown;
+
+function renderPartyGradeCheckboxes(containerId, chkClass, selectedGrades = []) {
+    const box = document.getElementById(containerId);
+    if (!box) return;
+    const gList = (typeof getQualityGradesList === 'function') ? getQualityGradesList() : [{ name: 'Premium', sublabel: 'ડિફૉલ્ટ', icon: '⭐', color: '#2563eb' }];
+    const selectedSet = new Set((selectedGrades || []).map(x => String(x || '').trim().toLowerCase()));
+    box.innerHTML = gList.map((g, idx) => {
+        const isPrimary = idx === 0;
+        const checked = isPrimary || selectedSet.has(g.name.toLowerCase());
+        const subText = isPrimary ? 'ડિફૉલ્ટ' : (g.sublabel || '');
+        return `
+            <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.85rem; font-weight:600; cursor:pointer;">
+                <input type="checkbox" class="${chkClass}" value="${escHtmlAttr(g.name)}" ${checked ? 'checked' : ''} ${isPrimary ? 'disabled' : ''} style="accent-color:${g.color || '#2563eb'};">
+                <span>${g.icon} ${escHtmlAttr(g.name)}${subText ? ` (${escHtmlAttr(subText)})` : ''}</span>
+            </label>
+        `;
+    }).join('');
+}
+window.renderPartyGradeCheckboxes = renderPartyGradeCheckboxes;
+
+function getCheckedPartyGradesFromDOM(containerId, fallbackList = ['Premium']) {
+    const box = document.getElementById(containerId);
+    if (!box) return fallbackList;
+    const checked = [];
+    box.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        if (cb.checked || cb.disabled) {
+            const val = String(cb.value || '').trim();
+            if (val && !checked.includes(val)) checked.push(val);
+        }
+    });
+    return checked.length > 0 ? checked : fallbackList;
+}
+window.getCheckedPartyGradesFromDOM = getCheckedPartyGradesFromDOM;
+
+function refreshAllGradeUIElements(keepGradeSelected = null) {
+    populateStockGradeDropdown(keepGradeSelected);
+    renderPartyGradeCheckboxes('merchant-grades-list', 'merchant-grade-chk', ['Premium', 'ROK']);
+    renderStockTable();
+    if (typeof renderOrderCatalog === 'function') renderOrderCatalog();
+    if (typeof renderMerchantsGrid === 'function') renderMerchantsGrid();
+}
+window.refreshAllGradeUIElements = refreshAllGradeUIElements;
+
+function ensureGradeManagerModalDOM() {
+    let modal = document.getElementById("grade-manager-modal");
+    if (modal) return modal;
+    modal = document.createElement("div");
+    modal.id = "grade-manager-modal";
+    modal.className = "modal-overlay";
+    modal.style.zIndex = "10050";
+    modal.innerHTML = `
+        <div class="modal-content" style="max-width:680px; width:95%; max-height:88vh; display:flex; flex-direction:column;">
+            <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:0.75rem; border-bottom:1px solid #cbd5e1; margin-bottom:0.75rem;">
+                <div>
+                    <h2 style="margin:0; font-size:1.1rem; color:#0e254f;"><i class="fa-solid fa-layer-group" style="color:#2563eb;"></i> Manage Quality Grades (ગ્રેડ મેનેજર)</h2>
+                    <small style="color:#64748b; font-size:0.76rem;">નવો ગ્રેડ ઉમેરો અથવા જૂના ગ્રેડનું નામ બદલો (બધી પ્રોડક્ટ અને પાર્ટીમાં આપોઆપ અપડેટ થશે).</small>
+                </div>
+                <button type="button" class="close-btn" onclick="closeModal('grade-manager-modal')" style="font-size:1.4rem; background:none; border:none; cursor:pointer;">&times;</button>
+            </div>
+
+            <!-- Add New Grade Form -->
+            <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:0.75rem; margin-bottom:0.85rem;">
+                <div style="font-weight:800; font-size:0.8rem; color:#1e3a8a; margin-bottom:0.5rem;"><i class="fa-solid fa-plus-circle"></i> નવો ગ્રેડ ઉમેરો (Add New Grade)</div>
+                <div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center;">
+                    <select id="new-grade-icon" style="width:62px; padding:0.4rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.9rem;">
+                        <option value="💎">💎</option>
+                        <option value="👑">👑</option>
+                        <option value="🏷️">🏷️</option>
+                        <option value="🟢">🟢</option>
+                        <option value="🔵">🔵</option>
+                        <option value="🟠">🟠</option>
+                        <option value="🔴">🔴</option>
+                        <option value="⭐">⭐</option>
+                    </select>
+                    <input type="text" id="new-grade-name" placeholder="Grade Name (e.g. Luxury, Eco)" style="flex:1; min-width:140px; padding:0.42rem 0.6rem; border:1px solid #cbd5e1; border-radius:4px; font-weight:700; font-size:0.85rem;">
+                    <input type="text" id="new-grade-sublabel" placeholder="વર્ણન (દા.ત. પ્રીમિયમ લૉટ)" style="flex:1; min-width:140px; padding:0.42rem 0.6rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.84rem;">
+                    <select id="new-grade-color-idx" style="padding:0.42rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem; font-weight:600;">
+                        ${GRADE_COLOR_PRESETS.map((c, i) => `<option value="${i}">${c.label}</option>`).join('')}
+                    </select>
+                    <button type="button" class="btn btn-primary" onclick="addCustomQualityGrade()" style="padding:0.45rem 0.9rem; font-weight:700; font-size:0.82rem;"><i class="fa-solid fa-plus"></i> Add Grade</button>
+                </div>
+            </div>
+
+            <!-- Existing Grades List -->
+            <div id="grade-manager-list" style="flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:0.5rem; padding-right:4px;"></div>
+
+            <div style="margin-top:0.75rem; padding-top:0.65rem; border-top:1px solid #e2e8f0; display:flex; justify-content:flex-end;">
+                <button type="button" class="btn btn-secondary" onclick="closeModal('grade-manager-modal')">Close</button>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+    return modal;
+}
+
+function openGradeManagerModal() {
+    ensureGradeManagerModalDOM();
+    if (!state.qualityGrades || !Array.isArray(state.qualityGrades) || state.qualityGrades.length === 0) {
+        state.qualityGrades = (typeof getQualityGradesList === 'function') ? JSON.parse(JSON.stringify(getQualityGradesList())) : [];
+    }
+    renderGradeManagerModalList();
+    openModal("grade-manager-modal");
+}
+window.openGradeManagerModal = openGradeManagerModal;
+
+function renderGradeManagerModalList() {
+    const listEl = document.getElementById("grade-manager-list");
+    if (!listEl) return;
+    const grades = (typeof getQualityGradesList === 'function') ? getQualityGradesList() : [];
+    if (!state.qualityGrades || state.qualityGrades.length === 0) {
+        state.qualityGrades = JSON.parse(JSON.stringify(grades));
+    }
+
+    listEl.innerHTML = grades.map((g, idx) => {
+        const prodCount = (state.products || []).filter(p => p && String(p.grade || grades[0].name).trim().toLowerCase() === g.name.toLowerCase()).length;
+        const canDelete = (idx > 0 && prodCount === 0);
+        return `
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.45rem; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:0.55rem 0.7rem;">
+                <input type="text" id="gm-icon-${idx}" value="${escHtmlAttr(g.icon)}" style="width:42px; text-align:center; padding:0.32rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.95rem;" title="Icon">
+                <input type="text" id="gm-name-${idx}" value="${escHtmlAttr(g.name)}" placeholder="Grade Name" style="flex:1; min-width:120px; padding:0.35rem 0.55rem; border:1px solid #cbd5e1; border-radius:4px; font-weight:700; font-size:0.84rem;">
+                <input type="text" id="gm-sub-${idx}" value="${escHtmlAttr(g.sublabel || '')}" placeholder="Description (optional)" style="flex:1; min-width:125px; padding:0.35rem 0.55rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem;">
+                <span style="font-size:0.72rem; font-weight:700; color:#475569; background:#ffffff; border:1px solid #cbd5e1; padding:2px 8px; border-radius:999px; white-space:nowrap;">${prodCount} Items</span>
+                <button type="button" class="btn btn-primary" onclick="saveQualityGradeItem(${idx})" style="padding:0.32rem 0.65rem; font-size:0.75rem; font-weight:700;"><i class="fa-solid fa-floppy-disk"></i> Save</button>
+                ${idx === 0
+                    ? `<span style="font-size:0.68rem; color:#2563eb; font-weight:700; padding:0 4px;">Default</span>`
+                    : `<button type="button" class="btn btn-danger" onclick="deleteCustomQualityGrade(${idx})" style="padding:0.32rem 0.55rem; font-size:0.75rem; ${canDelete ? '' : 'opacity:0.45;'}" title="${canDelete ? 'Delete Grade' : 'Cannot delete while products use this grade'}"><i class="fa-solid fa-trash"></i></button>`
+                }
+            </div>
+        `;
+    }).join('');
+}
+window.renderGradeManagerModalList = renderGradeManagerModalList;
+
+function addCustomQualityGrade() {
+    const nameEl = document.getElementById("new-grade-name");
+    const subEl = document.getElementById("new-grade-sublabel");
+    const iconEl = document.getElementById("new-grade-icon");
+    const colorEl = document.getElementById("new-grade-color-idx");
+
+    const name = nameEl ? nameEl.value.trim() : '';
+    const sublabel = subEl ? subEl.value.trim() : '';
+    const icon = iconEl ? iconEl.value : '🏷️';
+    const preset = GRADE_COLOR_PRESETS[parseInt(colorEl ? colorEl.value : 4, 10)] || GRADE_COLOR_PRESETS[4];
+
+    if (!name) {
+        alert("કૃપા કરીને નવા ગ્રેડનું નામ લખો (દા.ત. Luxury, Eco).");
+        if (nameEl) nameEl.focus();
+        return;
+    }
+
+    const currentList = (typeof getQualityGradesList === 'function') ? JSON.parse(JSON.stringify(getQualityGradesList())) : [];
+    if (currentList.some(g => g.name.toLowerCase() === name.toLowerCase())) {
+        alert(`"${name}" ગ્રેડ પહેલેથી જ મોજૂદ છે!`);
+        return;
+    }
+
+    currentList.push({
+        name: name,
+        sublabel: sublabel,
+        icon: icon,
+        bg: preset.bg,
+        color: preset.color,
+        border: preset.border,
+        locked: false
+    });
+    state.qualityGrades = currentList;
+    saveState(['qualityGrades']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['qualityGrades']);
+
+    if (nameEl) nameEl.value = '';
+    if (subEl) subEl.value = '';
+    renderGradeManagerModalList();
+    refreshAllGradeUIElements(name);
+    if (typeof showToast === 'function') showToast(`નવો ગ્રેડ "${name}" ઉમેરાઈ ગયો!`, 'success');
+}
+window.addCustomQualityGrade = addCustomQualityGrade;
+
+async function saveQualityGradeItem(idx) {
+    const grades = (typeof getQualityGradesList === 'function') ? JSON.parse(JSON.stringify(getQualityGradesList())) : [];
+    const target = grades[idx];
+    if (!target) return;
+
+    const oldName = target.name;
+    const newName = (document.getElementById(`gm-name-${idx}`)?.value || '').trim();
+    const newSub = (document.getElementById(`gm-sub-${idx}`)?.value || '').trim();
+    const newIcon = (document.getElementById(`gm-icon-${idx}`)?.value || '').trim() || target.icon || '🏷️';
+
+    if (!newName) {
+        alert("ગ્રેડનું નામ ખાલી ન હોઈ શકે!");
+        return;
+    }
+    const dup = grades.findIndex((g, i) => i !== idx && g.name.toLowerCase() === newName.toLowerCase());
+    if (dup !== -1) {
+        alert(`"${newName}" નામનો ગ્રેડ પહેલેથી જ છે!`);
+        return;
+    }
+
+    target.name = newName;
+    target.sublabel = newSub;
+    target.icon = newIcon;
+    state.qualityGrades = grades;
+
+    // Safely migrate products and party permissions if name changed
+    let changedProds = [];
+    if (oldName !== newName) {
+        (state.products || []).forEach(p => {
+            if (!p) return;
+            const curG = String(p.grade || grades[0].name).trim();
+            if (curG.toLowerCase() === oldName.toLowerCase()) {
+                p.grade = newName;
+                p.updatedAt = Date.now();
+                changedProds.push(p);
+            }
+        });
+        (state.merchants || []).forEach(m => {
+            if (!m || !Array.isArray(m.allowedGrades)) return;
+            m.allowedGrades = Array.from(new Set(m.allowedGrades.map(g =>
+                String(g || '').trim().toLowerCase() === oldName.toLowerCase() ? newName : g
+            )));
+        });
+    }
+
+    saveState(changedProds.length > 0 ? ['qualityGrades', 'merchants', 'products'] : ['qualityGrades', 'merchants']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['qualityGrades', 'merchants']);
+
+    if (changedProds.length > 0 && typeof cloudPatchProduct === 'function') {
+        for (const cp of changedProds) {
+            await cloudPatchProduct(cp.id, { grade: newName });
+        }
+    }
+
+    const stockDropdown = document.getElementById("stock-grade");
+    const keepVal = (stockDropdown && stockDropdown.value.toLowerCase() === oldName.toLowerCase()) ? newName : null;
+
+    renderGradeManagerModalList();
+    refreshAllGradeUIElements(keepVal);
+    if (typeof showToast === 'function') {
+        showToast(oldName !== newName
+            ? `ગ્રેડ "${oldName}" → "${newName}" (${changedProds.length} પ્રોડક્ટ્સ સાથે) અપડેટ થઈ ગયો!`
+            : `ગ્રેડ "${newName}" ની વિગત સેવ થઈ ગઈ!`, 'success');
+    }
+}
+window.saveQualityGradeItem = saveQualityGradeItem;
+
+function deleteCustomQualityGrade(idx) {
+    if (idx === 0) {
+        alert("મુખ્ય (Default) ગ્રેડ ડિલીટ કરી શકાય નહીં. તમે તેનું નામ બદલી શકો છો.");
+        return;
+    }
+    const grades = (typeof getQualityGradesList === 'function') ? JSON.parse(JSON.stringify(getQualityGradesList())) : [];
+    const target = grades[idx];
+    if (!target) return;
+
+    const prodCount = (state.products || []).filter(p => p && String(p.grade || '').trim().toLowerCase() === target.name.toLowerCase()).length;
+    if (prodCount > 0) {
+        alert(`"${target.name}" ગ્રેડમાં હજુ ${prodCount} પ્રોડક્ટ્સ ચાલુ છે!\nકૃપા કરીને પહેલા તે પ્રોડક્ટ્સનો ગ્રેડ બદલો અથવા આ ગ્રેડનું નામ બદલો.`);
+        return;
+    }
+    if (!confirm(`Delete grade "${target.name}"?`)) return;
+
+    grades.splice(idx, 1);
+    state.qualityGrades = grades;
+    (state.merchants || []).forEach(m => {
+        if (m && Array.isArray(m.allowedGrades)) {
+            m.allowedGrades = m.allowedGrades.filter(g => String(g || '').toLowerCase() !== target.name.toLowerCase());
+        }
+    });
+    saveState(['qualityGrades', 'merchants']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['qualityGrades', 'merchants']);
+
+    renderGradeManagerModalList();
+    refreshAllGradeUIElements();
+}
+window.deleteCustomQualityGrade = deleteCustomQualityGrade;
+
+if (typeof document !== 'undefined') {
+    document.addEventListener('DOMContentLoaded', () => {
+        populateStockGradeDropdown();
+        renderPartyGradeCheckboxes('merchant-grades-list', 'merchant-grade-chk', ['Premium', 'ROK']);
+    });
+}
+if (typeof window !== 'undefined') {
+    window.addEventListener('bms_remote_sync', () => {
+        populateStockGradeDropdown();
+        renderPartyGradeCheckboxes('merchant-grades-list', 'merchant-grade-chk', getCheckedPartyGradesFromDOM('merchant-grades-list', ['Premium', 'ROK']));
+    });
+}
+
