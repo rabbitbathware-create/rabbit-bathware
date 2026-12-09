@@ -13,7 +13,7 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
     
     <!-- BMS Core Shared State & Specifications Engine -->
-    <script src="core.js?v=5.1.0"></script>
+    <script src="core.js?v=5.1.1"></script>
 
     <style>
         :root {
@@ -1007,18 +1007,19 @@
 
     <!-- JAVASCRIPT CONTROLLERS -->
     <script>
-        // Parse Query Parameters
+        // Parse Query Parameters (supports Short Links `?c=...` & Legacy Full URLs)
         const urlParams = new URLSearchParams(window.location.search);
-        const firmName = urlParams.get('firm') || 'Rabbit World Authorized Dealer';
-        const dealerPhone = urlParams.get('phone') || '';
-        const discountPercent = parseInt(urlParams.get('disc') || '0', 10);
+        const shortLinkId = (urlParams.get('c') || '').trim();
+        let firmName = urlParams.get('firm') || 'Rabbit World Authorized Dealer';
+        let dealerPhone = urlParams.get('phone') || '';
+        let discountPercent = parseInt(urlParams.get('disc') || '0', 10);
         const allowedGradesStr = urlParams.get('grades') || '';
         const allowedCatsStr = urlParams.get('cats') || '';
-        const hidePrice = urlParams.get('hidePrice') === '1' || urlParams.get('hideprice') === '1';
+        let hidePrice = urlParams.get('hidePrice') === '1' || urlParams.get('hideprice') === '1';
         const catalogMode = urlParams.get('mode') || '';
 
         // Parse Custom Rates if passed (supports JSON `rates` from dealer.js and legacy `customrates`)
-        const customRates = {};
+        let customRates = {};
         const ratesJsonStr = urlParams.get('rates') || '';
         if (ratesJsonStr) {
             try {
@@ -1042,8 +1043,64 @@
             });
         }
 
-        const allowedGrades = allowedGradesStr ? allowedGradesStr.split(',').map(s => s.trim().toUpperCase()) : [];
-        const allowedCats = allowedCatsStr ? allowedCatsStr.split(',').map(s => s.trim().toLowerCase()) : [];
+        let allowedGrades = allowedGradesStr ? allowedGradesStr.split(',').map(s => s.trim().toUpperCase()) : [];
+        let allowedCats = allowedCatsStr ? allowedCatsStr.split(',').map(s => s.trim().toLowerCase()) : [];
+
+        let _catalogConfigReady = !shortLinkId;
+        let _latestRawListForConfig = null;
+        let _latestCatOrderForConfig = null;
+
+        function refreshPresentationHeader() {
+            const firmEl = document.getElementById('display-firm-name');
+            if (firmEl) firmEl.innerText = firmName || 'Rabbit World Authorized Dealer';
+            const phoneEl = document.getElementById('display-dealer-phone');
+            const waBtn = document.getElementById('btn-dealer-wa-call');
+            if (dealerPhone) {
+                const cleanPhone = dealerPhone.replace(/[^0-9]/g, '');
+                if (phoneEl) phoneEl.innerHTML = `<i class="fa-solid fa-phone"></i> Inquiries: ${dealerPhone}`;
+                if (waBtn) {
+                    waBtn.href = `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(`Hello ${firmName}, I am reviewing your Rabbit World catalog.`)}`;
+                    waBtn.style.display = 'inline-flex';
+                }
+            }
+        }
+
+        function applyShortCatalogConfig(cfg) {
+            if (!cfg || typeof cfg !== 'object') return false;
+            if (cfg.firm) firmName = String(cfg.firm);
+            if (cfg.phone) dealerPhone = String(cfg.phone);
+            discountPercent = parseInt(cfg.disc || '0', 10) || 0;
+            hidePrice = (cfg.hidePrice === true || cfg.mode === 'hide');
+            customRates = {};
+            if (cfg.rates && typeof cfg.rates === 'object') {
+                Object.keys(cfg.rates).forEach(k => {
+                    const v = parseFloat(cfg.rates[k]);
+                    if (!isNaN(v)) customRates[k] = v;
+                });
+            }
+            if (Array.isArray(cfg.grades) && cfg.grades.length > 0) {
+                allowedGrades = cfg.grades.map(s => String(s || '').trim().toUpperCase()).filter(Boolean);
+            } else if (typeof cfg.grades === 'string' && cfg.grades.trim()) {
+                allowedGrades = cfg.grades.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+            }
+            if (Array.isArray(cfg.cats) && cfg.cats.length > 0) {
+                allowedCats = cfg.cats.map(s => String(s || '').trim().toLowerCase()).filter(Boolean);
+            } else if (typeof cfg.cats === 'string' && cfg.cats.trim()) {
+                allowedCats = cfg.cats.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+            }
+            refreshPresentationHeader();
+            return true;
+        }
+
+        if (shortLinkId) {
+            try {
+                const cachedShortRaw = localStorage.getItem('bms_short_catalog_' + shortLinkId);
+                if (cachedShortRaw) {
+                    const cachedCfg = JSON.parse(cachedShortRaw);
+                    if (applyShortCatalogConfig(cachedCfg)) _catalogConfigReady = true;
+                }
+            } catch (e) {}
+        }
 
         // Global State
         const customerOrder = {};
@@ -1060,14 +1117,7 @@
         let currentSpecsViewMode = 'ceramic';
 
         // Update presentation header
-        document.getElementById('display-firm-name').innerText = firmName;
-        if (dealerPhone) {
-            const cleanPhone = dealerPhone.replace(/[^0-9]/g, '');
-            document.getElementById('display-dealer-phone').innerHTML = `<i class="fa-solid fa-phone"></i> Inquiries: ${dealerPhone}`;
-            const waBtn = document.getElementById('btn-dealer-wa-call');
-            waBtn.href = `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(`Hello ${firmName}, I am reviewing your Rabbit World catalog.`)}`;
-            waBtn.style.display = 'inline-flex';
-        }
+        refreshPresentationHeader();
 
         // Firebase Configuration (Uses official config from core.js)
         const firebaseConfig = (typeof getEffectiveFirebaseConfig === 'function') 
@@ -1110,6 +1160,17 @@
             if (Array.isArray(catOrderList) && catOrderList.length > 0) {
                 catalogCategoryOrder = catOrderList;
             }
+            if (rawList) _latestRawListForConfig = rawList;
+            if (catOrderList) _latestCatOrderForConfig = catOrderList;
+
+            if (!_catalogConfigReady) {
+                const gridEl = document.getElementById('catalog-products-grid');
+                if (gridEl) {
+                    gridEl.innerHTML = `<div style="text-align:center; padding:3rem 1rem; color:#64748b; font-weight:700;"><i class="fa-solid fa-spinner fa-spin" style="color:#2563eb; margin-right:6px;"></i> Loading your customized catalog &amp; rates...</div>`;
+                }
+                return;
+            }
+
             allProducts = (rawList || []).filter(p => {
                 if (!p || p.isHidden === true) return false;
 
@@ -1180,7 +1241,45 @@
             }
         }
 
+        async function resolveShortCatalogLinkFromCloud() {
+            if (!shortLinkId) return;
+            const dbUrl = (firebaseConfig && firebaseConfig.databaseURL ? firebaseConfig.databaseURL : "https://rabbitbathware-d9d1b-default-rtdb.asia-southeast1.firebasedatabase.app").replace(/\/+$/, '');
+            let loadedCfg = null;
+            try {
+                const targetDb = window.firebaseDB || db;
+                if (targetDb) {
+                    const snap = await Promise.race([
+                        targetDb.ref('bms_catalog_links/' + shortLinkId).once('value'),
+                        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4500))
+                    ]);
+                    if (snap && snap.val()) loadedCfg = snap.val();
+                }
+            } catch (e) {}
+
+            if (!loadedCfg) {
+                try {
+                    const r = await fetch(`${dbUrl}/bms_catalog_links/${encodeURIComponent(shortLinkId)}.json`);
+                    if (r && r.ok) loadedCfg = await r.json();
+                } catch (e) {}
+            }
+
+            _catalogConfigReady = true;
+            if (loadedCfg && applyShortCatalogConfig(loadedCfg)) {
+                try { localStorage.setItem('bms_short_catalog_' + shortLinkId, JSON.stringify(loadedCfg)); } catch (e) {}
+            }
+            const sourceList = _latestRawListForConfig
+                || ((window.state && Array.isArray(window.state.products) && window.state.products.length > 0)
+                    ? window.state.products
+                    : ((typeof DEFAULT_PRODUCTS !== 'undefined' && Array.isArray(DEFAULT_PRODUCTS)) ? DEFAULT_PRODUCTS : []));
+            if (sourceList && sourceList.length > 0) {
+                processRawProducts(sourceList, _latestCatOrderForConfig || catalogCategoryOrder);
+            }
+        }
+
         function loadCatalogData() {
+            if (shortLinkId) {
+                resolveShortCatalogLinkFromCloud();
+            }
             // 1. Instant local render from IndexedDB / core.js state / DEFAULT_PRODUCTS
             const initialList = (window.state && Array.isArray(window.state.products) && window.state.products.length > 0)
                 ? window.state.products
@@ -2298,8 +2397,8 @@
 
             try {
                 const qp = new URLSearchParams(window.location.search);
-                const mp = qp.get('phone') || qp.get('m') || '';
-                const mf = qp.get('firm') || '';
+                const mp = dealerPhone || qp.get('phone') || qp.get('m') || '';
+                const mf = firmName || qp.get('firm') || '';
                 if (typeof recordDealerActivity === 'function') {
                     recordDealerActivity(mp, 'pdf', { title: 'Order Sheet PDF Downloaded', description: 'Generated Order PDF with ' + keys.length + ' items', dealerName: mf, phone: mp, itemCount: keys.length });
                 }

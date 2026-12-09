@@ -3807,7 +3807,66 @@ function applyQuickFillDiscount() {
 }
 window.applyQuickFillDiscount = applyQuickFillDiscount;
 
-function executeShareAction(action) {
+function computeShortCatalogCode(cfg) {
+    const canonical = JSON.stringify({
+        ref: cfg.ref || '',
+        firm: cfg.firm || '',
+        phone: cfg.phone || '',
+        mode: cfg.mode || 'mrp',
+        disc: cfg.disc || 0,
+        hidePrice: !!cfg.hidePrice,
+        rates: cfg.rates || {},
+        grades: cfg.grades || [],
+        cats: cfg.cats || []
+    });
+    let h1 = 5381;
+    let h2 = 52711;
+    for (let i = 0; i < canonical.length; i++) {
+        const ch = canonical.charCodeAt(i);
+        h1 = ((h1 << 5) + h1) ^ ch;
+        h2 = ((h2 << 5) + h2) ^ (ch * (i + 1));
+    }
+    const p1 = (h1 >>> 0).toString(36).padStart(5, '0').slice(0, 5);
+    const p2 = (h2 >>> 0).toString(36).padStart(3, '0').slice(0, 3);
+    return 'c-' + p1 + p2;
+}
+
+async function saveShortCatalogConfigToCloud(shortId, cfg) {
+    try {
+        localStorage.setItem('bms_short_catalog_' + shortId, JSON.stringify(cfg));
+    } catch (e) {}
+
+    const dbObj = window.firebaseDB;
+    if (dbObj) {
+        try {
+            await Promise.race([
+                dbObj.ref('bms_catalog_links/' + shortId).set(cfg),
+                new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 3500))
+            ]);
+            return true;
+        } catch (e) {}
+    }
+
+    const fbCfg = (typeof getEffectiveFirebaseConfig === 'function')
+        ? getEffectiveFirebaseConfig()
+        : (window.DEFAULT_FIREBASE_CONFIG || { databaseURL: "https://rabbitbathware-d9d1b-default-rtdb.asia-southeast1.firebasedatabase.app" });
+    const dbUrl = (fbCfg && fbCfg.databaseURL ? fbCfg.databaseURL : "https://rabbitbathware-d9d1b-default-rtdb.asia-southeast1.firebasedatabase.app").replace(/\/+$/, '');
+    try {
+        const resp = await Promise.race([
+            fetch(`${dbUrl}/bms_catalog_links/${encodeURIComponent(shortId)}.json`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(cfg)
+            }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 3500))
+        ]);
+        return !!(resp && resp.ok);
+    } catch (e) {
+        return false;
+    }
+}
+
+async function executeShareAction(action) {
     const grades = Array.from(document.querySelectorAll('.share-grade-checkbox:checked')).map(cb => cb.value);
     if (grades.length === 0) {
         alert("Please select at least one Quality Grade.");
@@ -3828,17 +3887,10 @@ function executeShareAction(action) {
 
     let curPath = window.location.href.split('?')[0];
     let catalogUrl = curPath.substring(0, curPath.lastIndexOf('/') + 1) + 'catalog.html';
-    
-    const params = new URLSearchParams();
-    if (dealerMerchant) params.set('ref', dealerMerchant.id || dealerMerchant.phone || '');
-    if (firm) params.set('firm', firm);
-    if (phone) params.set('phone', phone);
-    
-    if (mode === 'discount') {
-        params.set('disc', discPct);
-    } else if (mode === 'custom') {
-        // Collect custom rates from all inputs
-        const ratesMap = {};
+
+    // Collect custom rates when mode === 'custom'
+    const ratesMap = {};
+    if (mode === 'custom') {
         document.querySelectorAll('.share-custom-rate-input').forEach(inp => {
             const pid = inp.dataset.prodId;
             const val = parseFloat(inp.value);
@@ -3846,32 +3898,68 @@ function executeShareAction(action) {
                 ratesMap[pid] = val;
             }
         });
-        params.set('rates', JSON.stringify(ratesMap));
-    } else if (mode === 'hide') {
-        params.set('hidePrice', '1');
     }
 
-    params.set('grades', grades.join(','));
-    params.set('cats', cats.join(','));
+    const shareConfig = {
+        ref: dealerMerchant ? (dealerMerchant.id || dealerMerchant.phone || '') : '',
+        firm: firm,
+        phone: phone,
+        mode: mode,
+        disc: mode === 'discount' ? (parseInt(discPct, 10) || 0) : 0,
+        hidePrice: (mode === 'hide'),
+        rates: ratesMap,
+        grades: grades,
+        cats: cats,
+        updatedAt: Date.now()
+    };
+
+    // Legacy long query URL as offline/network fallback
+    const legacyParams = new URLSearchParams();
+    if (shareConfig.ref) legacyParams.set('ref', shareConfig.ref);
+    if (firm) legacyParams.set('firm', firm);
+    if (phone) legacyParams.set('phone', phone);
+    if (mode === 'discount') legacyParams.set('disc', String(shareConfig.disc));
+    else if (mode === 'custom') legacyParams.set('rates', JSON.stringify(ratesMap));
+    else if (mode === 'hide') legacyParams.set('hidePrice', '1');
+    legacyParams.set('grades', grades.join(','));
+    legacyParams.set('cats', cats.join(','));
+
+    // Pre-open blank window synchronously on user gesture for PDF / Preview / WhatsApp so popup blockers never block
+    let preOpenedWin = null;
+    if (action === 'pdf' || action === 'preview' || action === 'whatsapp') {
+        preOpenedWin = window.open('', '_blank');
+    }
+
+    const shortId = computeShortCatalogCode(shareConfig);
+    const savedShort = await saveShortCatalogConfigToCloud(shortId, shareConfig);
+
+    let finalUrl = '';
+    if (savedShort) {
+        const shortParams = new URLSearchParams();
+        shortParams.set('c', shortId);
+        if (action === 'pdf') shortParams.set('mode', 'print');
+        finalUrl = catalogUrl + '?' + shortParams.toString();
+    } else {
+        if (action === 'pdf') legacyParams.set('mode', 'print');
+        finalUrl = catalogUrl + '?' + legacyParams.toString();
+    }
 
     if (action === 'copy') {
-        const url = catalogUrl + '?' + params.toString();
         if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(url).then(() => {
-                alert('✅ Link Copied to Clipboard!\n\nYou can now paste and send this Customer Catalog link on WhatsApp.');
+            navigator.clipboard.writeText(finalUrl).then(() => {
+                alert('✅ Short Catalog Link Copied!\n\n' + finalUrl + '\n\nહવે તમે આ નાની લિંક સીધી WhatsApp પર પેસ્ટ કરીને મોકલી શકો છો.');
             }).catch(() => {
-                prompt('Copy this Customer Catalog Link:', url);
+                prompt('Copy this Short Catalog Link:', finalUrl);
             });
         } else {
-            prompt('Copy this Customer Catalog Link:', url);
+            prompt('Copy this Short Catalog Link:', finalUrl);
         }
     } else if (action === 'whatsapp') {
-        const url = catalogUrl + '?' + params.toString();
-        const text = encodeURIComponent(`*Rabbit World Luxury Product Catalog & Price List*\nPresented by: ${firm || 'Authorized Dealer'}\n\nPlease click the link below to view products, specifications and select items for order:\n${url}`);
-        window.open(`https://wa.me/?text=${text}`, '_blank');
+        const text = encodeURIComponent(`*Rabbit World Luxury Product Catalog & Price List*\nPresented by: ${firm || 'Authorized Dealer'}\n\nPlease click the link below to view products, specifications and select items for order:\n${finalUrl}`);
+        const waUrl = `https://wa.me/?text=${text}`;
+        if (preOpenedWin) preOpenedWin.location.href = waUrl;
+        else window.open(waUrl, '_blank');
     } else if (action === 'pdf') {
-        params.set('mode', 'print');
-        const url = catalogUrl + '?' + params.toString();
         let modeLabel = 'Original MRP';
         if (mode === 'discount') modeLabel = 'Trade Discount on MRP';
         else if (mode === 'custom') modeLabel = 'Custom Product-wise Rates';
@@ -3884,10 +3972,11 @@ function executeShareAction(action) {
                 dealerName: firm
             });
         }
-        window.open(url, '_blank');
+        if (preOpenedWin) preOpenedWin.location.href = finalUrl;
+        else window.open(finalUrl, '_blank');
     } else if (action === 'preview') {
-        const url = catalogUrl + '?' + params.toString();
-        window.open(url, '_blank');
+        if (preOpenedWin) preOpenedWin.location.href = finalUrl;
+        else window.open(finalUrl, '_blank');
     }
 }
 window.executeShareAction = executeShareAction;
