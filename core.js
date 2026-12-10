@@ -484,8 +484,13 @@ const BMS_IDB_STORE = 'bms_cache';
 const BMS_IDB_KEY = 'bms_state';
 const BMS_OFFLINE_QUEUE_KEY = 'bms_offline_queue';
 
+let _bmsIdbPromise = null;
+let _idbSaveTimer = null;
+let _idbPendingState = null;
+
 function openBmsIDB() {
-    return new Promise((resolve, reject) => {
+    if (_bmsIdbPromise) return _bmsIdbPromise;
+    _bmsIdbPromise = new Promise((resolve, reject) => {
         if (typeof indexedDB === 'undefined') {
             reject(new Error('IndexedDB unsupported'));
             return;
@@ -497,22 +502,34 @@ function openBmsIDB() {
                 db.createObjectStore(BMS_IDB_STORE);
             }
         };
-        req.onsuccess = (ev) => resolve(ev.target.result);
-        req.onerror = (ev) => reject(ev.target.error);
+        req.onsuccess = (ev) => {
+            const db = ev.target.result;
+            db.onclose = () => { _bmsIdbPromise = null; };
+            db.onversionchange = () => { try { db.close(); } catch (e) {} _bmsIdbPromise = null; };
+            resolve(db);
+        };
+        req.onerror = (ev) => {
+            _bmsIdbPromise = null;
+            reject(ev.target.error);
+        };
     });
+    return _bmsIdbPromise;
 }
 
-function saveStateToIDB(stateObj) {
+function _writeStateToIDBNow(stateObj) {
     if (!stateObj) return Promise.resolve(false);
     return openBmsIDB().then(db => {
         return new Promise((resolve) => {
             try {
-                const clone = JSON.parse(JSON.stringify(stateObj));
                 const tx = db.transaction(BMS_IDB_STORE, 'readwrite');
                 const store = tx.objectStore(BMS_IDB_STORE);
-                store.put(clone, BMS_IDB_KEY);
+                try {
+                    store.put(stateObj, BMS_IDB_KEY);
+                } catch (cloneErr) {
+                    const clone = JSON.parse(JSON.stringify(stateObj));
+                    store.put(clone, BMS_IDB_KEY);
+                }
                 tx.oncomplete = () => {
-                    // Remove stale legacy localStorage snapshot once IndexedDB stores full state
                     try {
                         localStorage.removeItem('bms_state');
                         localStorage.setItem('bms_state_idb_ts', String(Date.now()));
@@ -521,12 +538,44 @@ function saveStateToIDB(stateObj) {
                 };
                 tx.onerror = () => resolve(false);
             } catch (e) {
+                _bmsIdbPromise = null;
                 resolve(false);
             }
         });
     }).catch(() => false);
 }
+
+function saveStateToIDB(stateObj, immediate = false) {
+    if (!stateObj) return Promise.resolve(false);
+    _idbPendingState = stateObj;
+    if (immediate) {
+        if (_idbSaveTimer) { clearTimeout(_idbSaveTimer); _idbSaveTimer = null; }
+        const pending = _idbPendingState;
+        _idbPendingState = null;
+        return _writeStateToIDBNow(pending);
+    }
+    if (_idbSaveTimer) clearTimeout(_idbSaveTimer);
+    return new Promise((resolve) => {
+        _idbSaveTimer = setTimeout(() => {
+            _idbSaveTimer = null;
+            const pending = _idbPendingState;
+            _idbPendingState = null;
+            _writeStateToIDBNow(pending).then(resolve);
+        }, 320);
+    });
+}
 window.saveStateToIDB = saveStateToIDB;
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', () => {
+        if (_idbPendingState) {
+            if (_idbSaveTimer) { clearTimeout(_idbSaveTimer); _idbSaveTimer = null; }
+            const pending = _idbPendingState;
+            _idbPendingState = null;
+            _writeStateToIDBNow(pending);
+        }
+    });
+}
 
 function loadStateFromIDB() {
     return openBmsIDB().then(db => {
@@ -1205,8 +1254,194 @@ function initFirebaseSync() {
             }
         });
 
-        // Realtime Listener across all branches & devices
-        window.firebaseDB.ref("bms_state").on("value", (snapshot) => {
+        // Boot Initial Cloud Sync once, then attach lightweight incremental listeners
+        // (Prevents re-downloading & re-cloning 14MB+ bms_state/products on every tiny order/activity change)
+        let _incrementalListenersAttached = false;
+        let _remoteRefreshTimer = null;
+        let _lastRemoteSection = null;
+        const _sectionBootJsonCache = {};
+
+        function scheduleRemoteUiRefresh(sectionName = null) {
+            if (sectionName) _lastRemoteSection = sectionName;
+            if (_remoteRefreshTimer) clearTimeout(_remoteRefreshTimer);
+            _remoteRefreshTimer = setTimeout(() => {
+                _remoteRefreshTimer = null;
+                const sec = _lastRemoteSection;
+                _lastRemoteSection = null;
+                window.dispatchEvent(new CustomEvent('bms_remote_sync', { detail: { state, section: sec } }));
+                if (typeof refreshCurrentTab === 'function') {
+                    refreshCurrentTab();
+                } else if (typeof renderDashboard === 'function') {
+                    renderDashboard();
+                }
+            }, 90);
+        }
+
+        function attachIncrementalCloudListeners() {
+            if (_incrementalListenersAttached || !window.firebaseDB) return;
+            _incrementalListenersAttached = true;
+
+            const role = getPortalRole();
+            const isReadOnlyCatalogRole = (role === 'dealer' || role === 'staff');
+
+            // 1. Incremental Product Child Listeners (~60KB per edit instead of 14MB array reload)
+            const productsRef = window.firebaseDB.ref("bms_state/products");
+            const handleRemoteProductUpsert = (snap) => {
+                const fbKey = snap.key;
+                const pVal = snap.val();
+                if (!pVal || typeof pVal !== 'object' || !pVal.id) return;
+
+                const delProds = Array.isArray(state.deletedProductIds) ? state.deletedProductIds : [];
+                if (delProds.includes(pVal.id) || _queuedDeletedProductIds.has(pVal.id)) return;
+
+                const pendingEntry = _pendingAtomicProducts.get(pVal.id);
+                if (pendingEntry) {
+                    if ((pVal.updatedAt || 0) >= (pendingEntry.ts || 0)) {
+                        _pendingAtomicProducts.delete(pVal.id);
+                    } else {
+                        return;
+                    }
+                }
+
+                if (!Array.isArray(state.products)) state.products = [];
+                const idx = state.products.findIndex(x => x && x.id === pVal.id);
+                if (idx >= 0) {
+                    const cur = state.products[idx];
+                    // Fast O(1) skip for initial child_added replay & identical echoes
+                    if (_productFirebaseKeys.get(pVal.id) === fbKey &&
+                        (cur.updatedAt || 0) === (pVal.updatedAt || 0) &&
+                        cur.stock === pVal.stock &&
+                        cur.price === pVal.price &&
+                        cur.billRate === pVal.billRate &&
+                        cur.isHidden === pVal.isHidden &&
+                        cur.grade === pVal.grade &&
+                        cur.model === pVal.model) {
+                        return;
+                    }
+                }
+
+                _productFirebaseKeys.set(pVal.id, fbKey);
+                if (role === 'staff' && typeof sanitizeStaffData === 'function') {
+                    const tmp = { products: [pVal] };
+                    sanitizeStaffData(tmp);
+                }
+
+                _isSyncingFromRemote = true;
+                try {
+                    if (idx >= 0) state.products[idx] = pVal;
+                    else state.products.push(pVal);
+                    saveStateToIDB(state);
+                    invalidatePerformanceCache();
+                } finally {
+                    _isSyncingFromRemote = false;
+                }
+                scheduleRemoteUiRefresh('products');
+            };
+
+            productsRef.on("child_added", handleRemoteProductUpsert);
+            productsRef.on("child_changed", handleRemoteProductUpsert);
+            productsRef.on("child_removed", (snap) => {
+                const fbKey = snap.key;
+                const pVal = snap.val();
+                const pid = (pVal && pVal.id) ? pVal.id : (() => {
+                    for (const [kPid, kFb] of _productFirebaseKeys.entries()) {
+                        if (kFb === fbKey) return kPid;
+                    }
+                    return null;
+                })();
+                if (!pid || _pendingAtomicProducts.has(pid)) return;
+                _productFirebaseKeys.delete(pid);
+                if (!Array.isArray(state.products)) return;
+                const prevLen = state.products.length;
+                state.products = state.products.filter(x => x && x.id !== pid);
+                if (state.products.length !== prevLen) {
+                    saveStateToIDB(state);
+                    invalidatePerformanceCache();
+                    scheduleRemoteUiRefresh('products');
+                }
+            });
+
+            // 2. Lightweight Section Listeners (Total < 50KB across all sections)
+            const lightSections = [
+                'merchants', 'orders', 'dealerRequests', 'dealerActivities', 'ledger',
+                'offers', 'qualityGrades', 'categories', 'categoryTree', 'subSubCategoryTree',
+                'categoryMeta', 'settings', 'homeBanners', 'homeCategoryCards', 'otpRequests',
+                'deletedProductIds', 'deletedOrderIds', 'deletedMerchantIds', 'deletedDealerRequestIds'
+            ];
+
+            lightSections.forEach(sec => {
+                window.firebaseDB.ref(`bms_state/${sec}`).on("value", (snap) => {
+                    const val = snap.val();
+                    let nextJson = '';
+                    try { nextJson = JSON.stringify(val); } catch (e) { return; }
+                    if (_sectionBootJsonCache[sec] === nextJson) return;
+                    _sectionBootJsonCache[sec] = nextJson;
+
+                    _isSyncingFromRemote = true;
+                    try {
+                        let processed = val;
+                        if (sec === 'homeBanners' && processed && !Array.isArray(processed)) {
+                            processed = Object.values(processed);
+                        }
+                        if (sec === 'deletedProductIds' && processed && !Array.isArray(processed) && typeof processed === 'object') {
+                            processed = Object.values(processed).filter(Boolean);
+                        }
+                        if (sec === 'merchants' && Array.isArray(processed)) {
+                            const delM = Array.isArray(state.deletedMerchantIds) ? state.deletedMerchantIds : [];
+                            processed = processed.filter(m => m && !delM.includes(m.id));
+                        } else if (sec === 'dealerRequests' && Array.isArray(processed)) {
+                            const delR = Array.isArray(state.deletedDealerRequestIds) ? state.deletedDealerRequestIds : [];
+                            processed = processed.filter(r => r && !delR.includes(r.id));
+                        } else if (sec === 'orders') {
+                            const delO = Array.isArray(state.deletedOrderIds) ? state.deletedOrderIds : [];
+                            let list = Array.isArray(processed) ? processed.filter(o => o && !delO.includes(o.id)) : [];
+                            if (_pendingAtomicOrders.size > 0) {
+                                const rIds = new Set(list.map(o => o && o.id).filter(Boolean));
+                                _pendingAtomicOrders.forEach((pendingOrd, ordId) => {
+                                    if (rIds.has(ordId) || delO.includes(ordId)) _pendingAtomicOrders.delete(ordId);
+                                    else if (pendingOrd) list.push(pendingOrd);
+                                });
+                            }
+                            processed = list;
+                        } else if (sec === 'ledger' && Array.isArray(processed)) {
+                            const delO = Array.isArray(state.deletedOrderIds) ? state.deletedOrderIds : [];
+                            processed = processed.filter(l => l && (!l.orderId || !delO.includes(l.orderId)));
+                        }
+
+                        if (processed !== null && processed !== undefined) {
+                            state[sec] = processed;
+                        } else if (['merchants','orders','dealerRequests','dealerActivities','ledger','offers','otpRequests','deletedProductIds','deletedOrderIds','deletedMerchantIds','deletedDealerRequestIds'].includes(sec)) {
+                            state[sec] = [];
+                        }
+
+                        if (sec === 'deletedProductIds' && Array.isArray(state.deletedProductIds) && Array.isArray(state.products)) {
+                            state.products = state.products.filter(p => p && !state.deletedProductIds.includes(p.id));
+                        } else if (sec === 'deletedOrderIds' && Array.isArray(state.deletedOrderIds)) {
+                            if (Array.isArray(state.orders)) state.orders = state.orders.filter(o => o && !state.deletedOrderIds.includes(o.id));
+                            if (Array.isArray(state.ledger)) state.ledger = state.ledger.filter(l => l && (!l.orderId || !state.deletedOrderIds.includes(l.orderId)));
+                        } else if (sec === 'deletedMerchantIds' && Array.isArray(state.deletedMerchantIds) && Array.isArray(state.merchants)) {
+                            state.merchants = state.merchants.filter(m => m && !state.deletedMerchantIds.includes(m.id));
+                        }
+
+                        if (sec === 'orders' && !isReadOnlyCatalogRole && typeof reconcileDispatchedOrdersToLedger === 'function') {
+                            reconcileDispatchedOrdersToLedger(state);
+                        }
+                        normalizeLoadedState(state);
+                        if (role === 'staff' && typeof sanitizeStaffData === 'function') {
+                            sanitizeStaffData(state);
+                        }
+                        saveStateToIDB(state);
+                        invalidatePerformanceCache();
+                    } finally {
+                        _isSyncingFromRemote = false;
+                    }
+                    scheduleRemoteUiRefresh(sec);
+                });
+            });
+        }
+
+        // Initial single Cloud Fetch, then switch to incremental listeners
+        window.firebaseDB.ref("bms_state").once("value", (snapshot) => {
             const remoteVal = snapshot.val();
             const role = getPortalRole();
             const isReadOnlyCatalogRole = (role === 'dealer' || role === 'staff');
@@ -1262,6 +1497,16 @@ function initFirebaseSync() {
                         remoteVal.products = Object.values(remoteVal.products).filter(Boolean);
                     }
                 }
+
+                // Seed lightweight section signature cache before incremental listeners attach
+                [
+                    'merchants', 'orders', 'dealerRequests', 'dealerActivities', 'ledger',
+                    'offers', 'qualityGrades', 'categories', 'categoryTree', 'subSubCategoryTree',
+                    'categoryMeta', 'settings', 'homeBanners', 'homeCategoryCards', 'otpRequests',
+                    'deletedProductIds', 'deletedOrderIds', 'deletedMerchantIds', 'deletedDealerRequestIds'
+                ].forEach(sec => {
+                    try { _sectionBootJsonCache[sec] = JSON.stringify(remoteVal[sec] === undefined ? null : remoteVal[sec]); } catch (e) {}
+                });
 
                 // Strip any deleted items from remoteVal
                 if (Array.isArray(remoteVal.merchants)) {
@@ -1397,8 +1642,8 @@ function initFirebaseSync() {
                     sanitizeStaffData(state);
                 }
 
-                // Persist full 7.92MB+ state in IndexedDB cleanly (and remove legacy <5MB localStorage bms_state)
-                saveStateToIDB(state);
+                // Persist full state in IndexedDB cleanly (and remove legacy <5MB localStorage bms_state)
+                saveStateToIDB(state, true);
                 invalidatePerformanceCache();
                 _isSyncingFromRemote = false;
 
@@ -1424,25 +1669,27 @@ function initFirebaseSync() {
                             });
                         }
                     });
-                    saveStateToIDB(state);
+                    saveStateToIDB(state, true);
                     if (_firebaseConnected && typeof flushOfflineSyncQueue === 'function') {
                         setTimeout(() => flushOfflineSyncQueue(), 250);
                     }
                 }
 
-                // Dispatch event across tabs and portals
-                window.dispatchEvent(new CustomEvent('bms_remote_sync', { detail: state }));
+                // Dispatch event across tabs and portals, then attach fast incremental listeners
+                window.dispatchEvent(new CustomEvent('bms_remote_sync', { detail: { state, section: 'all' } }));
                 if (typeof refreshCurrentTab === 'function') {
                     refreshCurrentTab();
                 } else if (typeof renderDashboard === 'function') {
                     renderDashboard();
                 }
+                attachIncrementalCloudListeners();
             } else {
                 // Only Admin / Master Admin can seed a truly empty Firebase database (NEVER Dealer/Staff)
                 if (!isReadOnlyCatalogRole && state && Array.isArray(state.products) && state.products.length > 0) {
                     console.log("Cloud RTDB is empty. Seeding initial state to Firebase...");
                     syncToCloud(true);
                 }
+                attachIncrementalCloudListeners();
             }
         });
     } catch (e) {
@@ -2008,11 +2255,15 @@ function saveState(sections = []) {
     // Store full state (including all photos) in IndexedDB cleanly without 5MB cap
     saveStateToIDB(state);
 
-    // Keep legacy localStorage clean so stale <5MB snapshots never persist after QuotaExceededError
+    // Avoid synchronous 14MB+ JSON.stringify on every save (IndexedDB already stores full state)
     try {
-        const raw = JSON.stringify(state);
-        if (raw.length < 3800000) {
-            localStorage.setItem("bms_state", raw);
+        if (!Array.isArray(state.products) || state.products.length <= 25) {
+            const raw = JSON.stringify(state);
+            if (raw.length < 3800000) {
+                localStorage.setItem("bms_state", raw);
+            } else {
+                localStorage.removeItem("bms_state");
+            }
         } else {
             localStorage.removeItem("bms_state");
         }

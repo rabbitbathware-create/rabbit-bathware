@@ -1777,7 +1777,7 @@ function renderDealerGradePills() {
 
                     imgHtml = `
                         <div class="dealer-prod-image" style="position:relative; cursor:pointer;" onclick="openGallery('${p.id}')">
-                            <img id="main-img-${p.id}" src="${imgList[0]}" alt="${p.model}" style="width:100%; height:100%; max-width:100%; max-height:100%; object-fit:cover; border-radius:4px; display:block; margin:auto;">
+                            <img id="main-img-${p.id}" src="${imgList[0]}" loading="lazy" decoding="async" alt="${p.model}" style="width:100%; height:100%; max-width:100%; max-height:100%; object-fit:cover; border-radius:4px; display:block; margin:auto;">
                             ${arrowsHtml}
                             ${videoBadgeHtml}
                         </div>

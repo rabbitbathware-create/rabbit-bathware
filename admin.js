@@ -730,8 +730,9 @@ function renderDashboard() {
     const productSalesMap = {}; // model -> { model, category, grade, pcs, revenue }
     const merchantTurnoverMap = {}; // merchantId -> { merchant, totalRev, totalOrders, pcs }
 
+    const merchantById = new Map((state.merchants || []).filter(x => x && x.id).map(x => [x.id, x]));
     filteredOrders.forEach(ord => {
-        const m = (state.merchants || []).find(x => x.id === ord.merchantId);
+        const m = merchantById.get(ord.merchantId);
         if (m) {
             if (!merchantTurnoverMap[m.id]) {
                 merchantTurnoverMap[m.id] = { merchant: m, totalRev: 0, totalOrders: 0, pcs: 0 };
@@ -1038,32 +1039,36 @@ function renderStockTable() {
     const catBtn = document.querySelector("#stock-category-filters .cat-btn.active");
     const activeCat = catBtn ? catBtn.getAttribute("data-category") : "all";
 
-    // Populate & bind stock grade filter pills dynamically from getQualityGradesList()
+    // Populate & bind stock grade filter pills dynamically from getQualityGradesList() (cached until grades/active change)
     const stockGradeBox = document.getElementById("stock-grade-filters");
     const isStaffRole = window.location.pathname.includes("staff.html") || document.title.includes("Staff");
+    let activeGrade = "all";
     if (stockGradeBox) {
         const prevGradeBtn = stockGradeBox.querySelector(".cat-btn.active");
         const prevGrade = prevGradeBtn ? prevGradeBtn.getAttribute("data-grade") : "all";
         const gList = (typeof getQualityGradesList === 'function') ? getQualityGradesList() : [{ name: 'Premium', icon: '⭐' }, { name: 'ROK', icon: '🔹' }, { name: 'STD', icon: '🔸' }, { name: 'Commercial', icon: '🔻' }];
         const activeGradeVal = (prevGrade === 'all' || gList.some(x => x.name === prevGrade)) ? prevGrade : 'all';
-        let gHtml = `<button type="button" class="cat-btn ${activeGradeVal === 'all' ? 'active' : ''}" data-grade="all" style="font-size:0.75rem; padding:0.25rem 0.6rem;">All Grades</button>`;
-        gList.forEach(g => {
-            gHtml += `<button type="button" class="cat-btn ${activeGradeVal === g.name ? 'active' : ''}" data-grade="${escHtmlAttr(g.name)}" style="font-size:0.75rem; padding:0.25rem 0.6rem;">${g.icon} ${escHtmlAttr(g.name)}</button>`;
-        });
-        if (!isStaffRole) {
-            gHtml += `<button type="button" class="btn btn-secondary" onclick="openGradeManagerModal()" style="font-size:0.72rem; padding:0.22rem 0.55rem; margin-left:0.2rem; font-weight:700;" title="Add new Grade or rename existing Grade"><i class="fa-solid fa-gear"></i> Grades</button>`;
-        }
-        stockGradeBox.innerHTML = gHtml;
-        stockGradeBox.querySelectorAll(".cat-btn").forEach(btn => {
-            btn.addEventListener("click", () => {
-                stockGradeBox.querySelectorAll(".cat-btn").forEach(b => b.classList.remove("active"));
-                btn.classList.add("active");
-                renderStockTable();
+        activeGrade = activeGradeVal;
+        const gradesSig = `${isStaffRole ? '1' : '0'}|${activeGradeVal}|` + gList.map(x => `${x.icon}:${x.name}`).join(',');
+        if (stockGradeBox.dataset.gradesSig !== gradesSig) {
+            stockGradeBox.dataset.gradesSig = gradesSig;
+            let gHtml = `<button type="button" class="cat-btn ${activeGradeVal === 'all' ? 'active' : ''}" data-grade="all" style="font-size:0.75rem; padding:0.25rem 0.6rem;">All Grades</button>`;
+            gList.forEach(g => {
+                gHtml += `<button type="button" class="cat-btn ${activeGradeVal === g.name ? 'active' : ''}" data-grade="${escHtmlAttr(g.name)}" style="font-size:0.75rem; padding:0.25rem 0.6rem;">${g.icon} ${escHtmlAttr(g.name)}</button>`;
             });
-        });
+            if (!isStaffRole) {
+                gHtml += `<button type="button" class="btn btn-secondary" onclick="openGradeManagerModal()" style="font-size:0.72rem; padding:0.22rem 0.55rem; margin-left:0.2rem; font-weight:700;" title="Add new Grade or rename existing Grade"><i class="fa-solid fa-gear"></i> Grades</button>`;
+            }
+            stockGradeBox.innerHTML = gHtml;
+            stockGradeBox.querySelectorAll(".cat-btn").forEach(btn => {
+                btn.addEventListener("click", () => {
+                    stockGradeBox.querySelectorAll(".cat-btn").forEach(b => b.classList.remove("active"));
+                    btn.classList.add("active");
+                    renderStockTable();
+                });
+            });
+        }
     }
-    const activeGradeBtn = document.querySelector("#stock-grade-filters .cat-btn.active");
-    const activeGrade = activeGradeBtn ? activeGradeBtn.getAttribute("data-grade") : "all";
 
     // Bind stock visibility filter pills (All / Live Only / Hidden Only)
     const stockVisBtns = document.querySelectorAll("#stock-visibility-filters .cat-btn");
@@ -1119,6 +1124,7 @@ function renderStockTable() {
 
     const isStaff = window.location.pathname.includes("staff.html") || document.title.includes("Staff");
     const isMasterAdmin = typeof window !== 'undefined' && (window.location.pathname.includes('master_admin.html') || document.title.includes('Master Admin'));
+    const frag = document.createDocumentFragment();
 
     prodsToRender.forEach(p => {
         const tr = document.createElement("tr");
@@ -1159,7 +1165,7 @@ function renderStockTable() {
         tr.innerHTML = `
             <td>
                 <div style="width:38px; height:38px; background:#f1f5f9; border-radius:4px; overflow:hidden; display:flex; align-items:center; justify-content:center; cursor:pointer;" onclick="openLightbox('${p.imageBase64 || ''}', '${(p.model || '').replace(/'/g, "\\'")}')" title="Click to zoom">
-                    ${p.imageBase64 ? `<img src="${p.imageBase64}" style="width:100%; height:100%; object-fit:cover;">` : `<i class="fa-solid fa-image" style="color:#cbd5e1;"></i>`}
+                    ${p.imageBase64 ? `<img src="${p.imageBase64}" loading="lazy" decoding="async" style="width:100%; height:100%; object-fit:cover;">` : `<i class="fa-solid fa-image" style="color:#cbd5e1;"></i>`}
                 </div>
             </td>
             <td>${orderBadge}<b>${p.model}</b>${hiddenBadge}${hotBadge}${asPerOrderBadge}${dualBadge}${variantsBadge}${subCatText}</td>
@@ -1183,14 +1189,15 @@ function renderStockTable() {
                 </div>
             </td>
         `;
-        tbody.appendChild(tr);
+        frag.appendChild(tr);
     });
 
     if (matchingProds.length > maxStockDisplay) {
         const moreTr = document.createElement("tr");
         moreTr.innerHTML = `<td colspan="8" style="text-align:center; padding:1rem;"><button class="btn btn-secondary" style="padding:0.5rem 1.2rem; font-weight:700;" onclick="window._stockDisplayLimit = (window._stockDisplayLimit || 80) + 80; renderStockTable();"><i class="fa-solid fa-angles-down"></i> Showing ${maxStockDisplay} of ${matchingProds.length} Products - Load More</button></td>`;
-        tbody.appendChild(moreTr);
+        frag.appendChild(moreTr);
     }
+    tbody.appendChild(frag);
 }
 
 function editStockQty(id) {
@@ -2275,6 +2282,7 @@ const isStaff = document.title.includes('Staff') || window.location.pathname.inc
 
     const maxMerchDisplay = window._merchantsDisplayLimit || 60;
     const merchantsToRender = matchingMerchants.slice(0, maxMerchDisplay);
+    const merchFrag = document.createDocumentFragment();
 
     merchantsToRender.forEach(m => {
         const overrides = Object.keys(m.specialRates || {}).length;
@@ -2406,15 +2414,16 @@ const isStaff = document.title.includes('Staff') || window.location.pathname.inc
                     ` : ''}
                 </div>
             </div>`;
-        container.appendChild(card);
+        merchFrag.appendChild(card);
     });
 
     if (matchingMerchants.length > maxMerchDisplay) {
         const loadMoreDiv = document.createElement("div");
         loadMoreDiv.style.cssText = "grid-column: 1 / -1; text-align:center; margin: 1.5rem 0;";
         loadMoreDiv.innerHTML = `<button class="btn btn-secondary" style="padding:0.6rem 1.4rem; font-weight:700; border-radius:6px;" onclick="window._merchantsDisplayLimit = (window._merchantsDisplayLimit || 60) + 60; renderMerchantsGrid();"><i class="fa-solid fa-angles-down"></i> Showing ${maxMerchDisplay} of ${matchingMerchants.length} Parties - Load More</button>`;
-        container.appendChild(loadMoreDiv);
+        merchFrag.appendChild(loadMoreDiv);
     }
+    container.appendChild(merchFrag);
 
     if (needsSave) saveState();
 }
@@ -2841,6 +2850,7 @@ function populateRateConfigTable(merchant, opts = {}) {
     const isMasterAdmin = typeof window !== 'undefined' && (window.location.pathname.includes('master_admin.html') || document.title.includes('Master Admin'));
     const colSpan = isMasterAdmin ? 7 : 5;
     const globalPctVal = (merchant.globalDiscount !== undefined && merchant.globalDiscount !== null) ? parseFloat(merchant.globalDiscount) || 0 : 0;
+    const rateFrag = document.createDocumentFragment();
 
     grouped.forEach((subMap, catName) => {
         let catCount = 0;
@@ -2877,7 +2887,7 @@ function populateRateConfigTable(merchant, opts = {}) {
                 </div>
             </td>
         `;
-        tbody.appendChild(trCat);
+        rateFrag.appendChild(trCat);
 
         subMap.forEach((items, subName) => {
             const subKey = (typeof getMerchantSubCatKey === 'function') ? getMerchantSubCatKey(catName, subName) : `${catName}::${subName}`;
@@ -2916,7 +2926,7 @@ function populateRateConfigTable(merchant, opts = {}) {
                     </div>
                 </td>
             `;
-            tbody.appendChild(trSub);
+            rateFrag.appendChild(trSub);
 
             items.forEach(p => {
                 const isDual = (p.packagingType === 'dual' || (p.boxQty && p.boxQty > 1));
@@ -2965,7 +2975,7 @@ function populateRateConfigTable(merchant, opts = {}) {
                         <td style="padding:0.28rem 0.55rem; vertical-align:middle; text-align:center;"><button type="button" class="btn btn-danger" style="padding:0.15rem 0.45rem; font-size:0.72rem; line-height:1;" onclick="resetProductOverride('${escHtmlAttr(merchant.id)}','${escHtmlAttr(p.id)}')" title="Reset override"><i class="fa-solid fa-rotate-left"></i> Reset</button></td>
                     `;
                 }
-                tbody.appendChild(tr);
+                rateFrag.appendChild(tr);
 
                 if (isDual) {
                     const boxMrp = (p.boxMrp !== undefined ? p.boxMrp : (p.specifications && p.specifications.boxMrp ? p.specifications.boxMrp : (p.boxPrice !== undefined ? p.boxPrice : info.mrp)));
@@ -3005,12 +3015,13 @@ function populateRateConfigTable(merchant, opts = {}) {
                             <td style="padding:0.22rem 0.55rem; vertical-align:middle; text-align:center;"></td>
                         `;
                     }
-                    tbody.appendChild(trBox);
+                    rateFrag.appendChild(trBox);
                 }
             });
         });
     });
 
+    tbody.appendChild(rateFrag);
     applyRateModalVisibility();
     } catch (err) {
         console.error("Error in populateRateConfigTable:", err);
@@ -3467,6 +3478,7 @@ function onOrderMerchantSelect() {
     }
 
     currentOrderItems = [];
+    window._orderCatalogLimit = 60;
     renderOrderCatalog();
     renderOrderTable();
 }
@@ -3475,11 +3487,121 @@ window.adminCardUnits = window.adminCardUnits || {};
 function setAdminCardUnit(prodId, unit) {
     window.adminCardUnits = window.adminCardUnits || {};
     window.adminCardUnits[prodId] = unit;
-    renderOrderCatalog();
+    if (!updateSingleAdminOrderCard(prodId)) renderOrderCatalog();
 }
 window.setAdminCardUnit = setAdminCardUnit;
 
 let orderActiveGrade = 'all';
+
+function buildAdminOrderCardElement(p, merchant, isMasterAdmin, isStaff) {
+    const isDual = (p.packagingType === 'dual' || (p.boxQty && p.boxQty > 1));
+    const activeUnit = isDual ? ((window.adminCardUnits && window.adminCardUnits[p.id]) || 'box') : 'pcs';
+    const varsList = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : (Array.isArray(p.variants) ? p.variants.filter(v => v && v.name) : []);
+    const activeVar = varsList.length > 0
+        ? (varsList.find(v => v.id === ((window.adminCardVariants && window.adminCardVariants[p.id]) || '')) || varsList[0])
+        : null;
+    const activeVarId = activeVar ? activeVar.id : '';
+
+    const pricing = getMerchantPricing(merchant, p, activeUnit, activeVarId || null);
+    const inCartItem = currentOrderItems.find(i => i.productId === p.id && (i.unit || 'pcs') === activeUnit && (i.variantId || '') === activeVarId);
+    const qty = inCartItem ? (inCartItem.orderQty !== undefined ? inCartItem.orderQty : inCartItem.qty) : 0;
+
+    const anyInCart = currentOrderItems.some(i => i.productId === p.id);
+    const looseItem = currentOrderItems.find(i => i.productId === p.id && (!i.unit || i.unit === 'pcs') && (i.variantId || '') === activeVarId);
+    const boxItem = currentOrderItems.find(i => i.productId === p.id && i.unit === 'box' && (i.variantId || '') === activeVarId);
+    const varCartParts = currentOrderItems
+        .filter(i => i.productId === p.id && i.variantName && i.qty > 0)
+        .map(i => `${i.variantName}: ${i.orderQty !== undefined ? i.orderQty : i.qty}`);
+
+    const imgList = (p.images && p.images.length > 0) ? p.images : (p.image ? [p.image] : (p.imagesBase64 && p.imagesBase64.length > 0 ? p.imagesBase64 : []));
+    const imgHtml = imgList.length > 0
+        ? `<img src="${imgList[0]}" alt="${p.model}" loading="lazy" decoding="async" onerror="this.parentElement.innerHTML=getAdminSVG('${p.category}')">`
+        : getAdminSVG(p.category);
+
+    let dualCartSummary = '';
+    if (varCartParts.length > 0) {
+        dualCartSummary = `<div style="font-size:0.68rem; color:#1d4ed8; background:#eff6ff; padding:2px 6px; border-radius:4px; margin-top:3px; font-weight:700;">Cart: ${varCartParts.join(' + ')}</div>`;
+    } else if (isDual && (looseItem || boxItem)) {
+        const parts = [];
+        if (boxItem && boxItem.orderQty > 0) parts.push(`📦 ${boxItem.orderQty} Box (${boxItem.qty} pcs)`);
+        if (looseItem && looseItem.orderQty > 0) parts.push(`${looseItem.orderQty} Pcs`);
+        dualCartSummary = `<div style="font-size:0.68rem; color:#1d4ed8; background:#eff6ff; padding:2px 6px; border-radius:4px; margin-top:3px; font-weight:700;">Cart: ${parts.join(' + ')}</div>`;
+    }
+
+    const gradeBadge = (typeof getQualityGradeBadgeHtml === 'function')
+        ? getQualityGradeBadgeHtml(p.grade || 'Premium', '0.65rem')
+        : `<span style="display:inline-block; font-size:0.65rem; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:3px; padding:1px 4px; font-weight:700;">\u2B50 ${p.grade || 'Premium'}</span>`;
+    const materialSpecText = p.material ? `${p.material} | ` : '';
+
+    const variantToggleHtml = varsList.length > 0 ? `
+        <div style="margin:4px 0;">
+            <div style="font-size:0.65rem; font-weight:800; color:#475569; margin-bottom:2px; text-transform:uppercase;">${p.variantLabel || 'Select Option'}:</div>
+            <div style="display:flex; flex-wrap:wrap; gap:3px; background:#f1f5f9; padding:3px; border-radius:6px;">
+                ${varsList.map(v => `
+                    <button type="button" onclick="event.stopPropagation(); setAdminCardVariant('${p.id}', '${v.id}')" style="flex:1; min-width:fit-content; border:none; padding:3px 6px; font-size:0.72rem; border-radius:4px; cursor:pointer; font-weight:700; ${activeVarId === v.id ? 'background:#0e254f; color:#fff;' : 'background:transparent; color:#475569;'}">${v.name}</button>
+                `).join('')}
+            </div>
+        </div>
+    ` : '';
+
+    const card = document.createElement('div');
+    card.className = `catalog-card ${anyInCart ? 'in-cart' : ''}`;
+    card.id = `acard-${p.id}`;
+    card.innerHTML = `
+        <div class="catalog-image-box">
+            ${imgHtml}
+        </div>
+        <div class="catalog-card-details">
+            <h4>${p.model}</h4>
+            <div class="catalog-specs-row">${gradeBadge} ${materialSpecText}${p.colour || ''}</div>
+            <div class="catalog-stock-status ${p.stock <= 5 ? 'text-danger' : 'text-success'}">
+                Stock: ${p.stock} pcs ${isDual ? `(${Math.floor(p.stock / p.boxQty)} bxs)` : ''}
+            </div>
+            ${dualCartSummary}
+        </div>
+        ${variantToggleHtml}
+        ${isDual ? `
+            <div style="display:flex; gap:4px; margin:4px 0; background:#f1f5f9; padding:2px; border-radius:6px;">
+                <button type="button" class="unit-toggle-btn" onclick="setAdminCardUnit('${p.id}', 'box')" style="flex:1; border:none; padding:3px 4px; font-size:0.75rem; border-radius:4px; cursor:pointer; font-weight:600; ${activeUnit === 'box' ? 'background:#2563eb; color:#fff; box-shadow:0 1px 2px rgba(0,0,0,0.1);' : 'background:transparent; color:#64748b;'}">📦 Box (${p.boxQty})</button>
+                <button type="button" class="unit-toggle-btn" onclick="setAdminCardUnit('${p.id}', 'pcs')" style="flex:1; border:none; padding:3px 4px; font-size:0.75rem; border-radius:4px; cursor:pointer; font-weight:600; ${activeUnit === 'pcs' ? 'background:#fff; color:#0f172a; box-shadow:0 1px 2px rgba(0,0,0,0.1);' : 'background:transparent; color:#64748b;'}">Loose Pcs</button>
+            </div>
+        ` : ''}
+        ${!isStaff ? `
+            <div class="catalog-price-row">
+                <span>${activeUnit === 'box' ? 'Box Rate' : 'Price'}</span>
+                <strong style="text-align:right;">
+                    ₹${pricing.price.toLocaleString('en-IN')}${activeUnit === 'box' ? `<span style="font-size:0.7rem; font-weight:normal; color:#64748b; display:block;">/pc (₹${(pricing.price * p.boxQty).toLocaleString('en-IN')}/box)</span>` : '/pc'}
+                </strong>
+            </div>
+        ` : `
+            <div class="catalog-price-row">
+                <span>Weight</span>
+                <strong>${(p.weight || 0) * (activeUnit === 'box' ? p.boxQty : 1)} kg ${activeUnit === 'box' ? '/box' : ''}</strong>
+            </div>
+        `}
+        <div class="qty-adjuster-group">
+            <button type="button" class="qty-adj-btn" onclick="event.stopPropagation(); adminQtyChange('${p.id}', -1, '${activeUnit}', '${activeVarId}')">−</button>
+            <input type="number" class="qty-adj-val" id="aqty-${p.id}" value="${qty}" onchange="adminQtySet('${p.id}', this.value, '${activeUnit}', '${activeVarId}')" onclick="event.stopPropagation()">
+            <button type="button" class="qty-adj-btn" onclick="event.stopPropagation(); adminQtyChange('${p.id}', +1, '${activeUnit}', '${activeVarId}')">+</button>
+        </div>
+        ${activeUnit === 'box' && qty > 0 ? `<div style="text-align:center; font-size:0.7rem; color:#2563eb; margin-top:2px; font-weight:600;">= ${qty * p.boxQty} total pcs</div>` : ''}
+    `;
+    return card;
+}
+
+function updateSingleAdminOrderCard(prodId) {
+    const existingEl = document.getElementById(`acard-${prodId}`);
+    if (!existingEl) return false;
+    const sel = document.getElementById('order-merchant-select');
+    const merchant = (state.merchants || []).find(m => m.id === (sel ? sel.value : ''));
+    const p = (state.products || []).find(x => x && x.id === prodId);
+    if (!merchant || !p) return false;
+    const isMasterAdmin = typeof window !== 'undefined' && (window.location.pathname.includes('master_admin.html') || document.title.includes('Master Admin'));
+    const isStaff = document.title.includes('Staff') || window.location.pathname.includes('staff.html');
+    const nextEl = buildAdminOrderCardElement(p, merchant, isMasterAdmin, isStaff);
+    existingEl.replaceWith(nextEl);
+    return true;
+}
 
 function renderOrderCatalog() {
     const sel = document.getElementById('order-merchant-select');
@@ -3493,24 +3615,29 @@ function renderOrderCatalog() {
         return;
     }
 
-    // Populate & bind New Order grade filter buttons dynamically
+    // Populate & bind New Order grade filter buttons dynamically (cached until grades/active change)
     const orderGradeBox = document.getElementById("order-grade-filters");
     if (orderGradeBox) {
         const gList = (typeof getQualityGradesList === 'function') ? getQualityGradesList() : [{ name: 'Premium', icon: '⭐' }, { name: 'ROK', icon: '🔹' }, { name: 'STD', icon: '🔸' }, { name: 'Commercial', icon: '🔻' }];
         if (orderActiveGrade !== 'all' && !gList.some(x => x.name === orderActiveGrade)) orderActiveGrade = 'all';
-        let oHtml = `<button type="button" class="cat-btn ${orderActiveGrade === 'all' ? 'active' : ''}" data-grade="all" style="font-size:0.75rem; padding:0.25rem 0.6rem;">All Grades</button>`;
-        gList.forEach(g => {
-            oHtml += `<button type="button" class="cat-btn ${orderActiveGrade === g.name ? 'active' : ''}" data-grade="${escHtmlAttr(g.name)}" style="font-size:0.75rem; padding:0.25rem 0.6rem;">${g.icon} ${escHtmlAttr(g.name)}</button>`;
-        });
-        orderGradeBox.innerHTML = oHtml;
-        orderGradeBox.querySelectorAll(".cat-btn").forEach(btn => {
-            btn.addEventListener("click", () => {
-                orderGradeBox.querySelectorAll(".cat-btn").forEach(b => b.classList.remove("active"));
-                btn.classList.add("active");
-                orderActiveGrade = btn.getAttribute("data-grade") || "all";
-                renderOrderCatalog();
+        const oSig = `${orderActiveGrade}|` + gList.map(x => `${x.icon}:${x.name}`).join(',');
+        if (orderGradeBox.dataset.gradesSig !== oSig) {
+            orderGradeBox.dataset.gradesSig = oSig;
+            let oHtml = `<button type="button" class="cat-btn ${orderActiveGrade === 'all' ? 'active' : ''}" data-grade="all" style="font-size:0.75rem; padding:0.25rem 0.6rem;">All Grades</button>`;
+            gList.forEach(g => {
+                oHtml += `<button type="button" class="cat-btn ${orderActiveGrade === g.name ? 'active' : ''}" data-grade="${escHtmlAttr(g.name)}" style="font-size:0.75rem; padding:0.25rem 0.6rem;">${g.icon} ${escHtmlAttr(g.name)}</button>`;
             });
-        });
+            orderGradeBox.innerHTML = oHtml;
+            orderGradeBox.querySelectorAll(".cat-btn").forEach(btn => {
+                btn.addEventListener("click", () => {
+                    orderGradeBox.querySelectorAll(".cat-btn").forEach(b => b.classList.remove("active"));
+                    btn.classList.add("active");
+                    orderActiveGrade = btn.getAttribute("data-grade") || "all";
+                    window._orderCatalogLimit = 60;
+                    renderOrderCatalog();
+                });
+            });
+        }
     }
 
     let prods = (state.products || []).filter(p => p && p.isHidden !== true);
@@ -3532,103 +3659,21 @@ function renderOrderCatalog() {
 
     grid.innerHTML = '';
     const isMasterAdmin = typeof window !== 'undefined' && (window.location.pathname.includes('master_admin.html') || document.title.includes('Master Admin'));
-const isStaff = document.title.includes('Staff') || window.location.pathname.includes('staff.html');
+    const isStaff = document.title.includes('Staff') || window.location.pathname.includes('staff.html');
 
-    prods.forEach(p => {
-        const isDual = (p.packagingType === 'dual' || (p.boxQty && p.boxQty > 1));
-        const activeUnit = isDual ? ((window.adminCardUnits && window.adminCardUnits[p.id]) || 'box') : 'pcs';
-        const varsList = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : (Array.isArray(p.variants) ? p.variants.filter(v => v && v.name) : []);
-        const activeVar = varsList.length > 0
-            ? (varsList.find(v => v.id === ((window.adminCardVariants && window.adminCardVariants[p.id]) || '')) || varsList[0])
-            : null;
-        const activeVarId = activeVar ? activeVar.id : '';
-
-        const pricing = getMerchantPricing(merchant, p, activeUnit, activeVarId || null);
-        const inCartItem = currentOrderItems.find(i => i.productId === p.id && (i.unit || 'pcs') === activeUnit && (i.variantId || '') === activeVarId);
-        const qty = inCartItem ? (inCartItem.orderQty !== undefined ? inCartItem.orderQty : inCartItem.qty) : 0;
-        
-        const anyInCart = currentOrderItems.some(i => i.productId === p.id);
-        const looseItem = currentOrderItems.find(i => i.productId === p.id && (!i.unit || i.unit === 'pcs') && (i.variantId || '') === activeVarId);
-        const boxItem = currentOrderItems.find(i => i.productId === p.id && i.unit === 'box' && (i.variantId || '') === activeVarId);
-        const varCartParts = currentOrderItems
-            .filter(i => i.productId === p.id && i.variantName && i.qty > 0)
-            .map(i => `${i.variantName}: ${i.orderQty !== undefined ? i.orderQty : i.qty}`);
-
-        const imgList = (p.images && p.images.length > 0) ? p.images : (p.image ? [p.image] : (p.imagesBase64 && p.imagesBase64.length > 0 ? p.imagesBase64 : []));
-        const imgHtml = imgList.length > 0
-            ? `<img src="${imgList[0]}" alt="${p.model}" onerror="this.parentElement.innerHTML=getAdminSVG('${p.category}')">`
-            : getAdminSVG(p.category);
-
-        let dualCartSummary = '';
-        if (varCartParts.length > 0) {
-            dualCartSummary = `<div style="font-size:0.68rem; color:#1d4ed8; background:#eff6ff; padding:2px 6px; border-radius:4px; margin-top:3px; font-weight:700;">Cart: ${varCartParts.join(' + ')}</div>`;
-        } else if (isDual && (looseItem || boxItem)) {
-            const parts = [];
-            if (boxItem && boxItem.orderQty > 0) parts.push(`📦 ${boxItem.orderQty} Box (${boxItem.qty} pcs)`);
-            if (looseItem && looseItem.orderQty > 0) parts.push(`${looseItem.orderQty} Pcs`);
-            dualCartSummary = `<div style="font-size:0.68rem; color:#1d4ed8; background:#eff6ff; padding:2px 6px; border-radius:4px; margin-top:3px; font-weight:700;">Cart: ${parts.join(' + ')}</div>`;
-        }
-
-        const gradeBadge = (typeof getQualityGradeBadgeHtml === 'function')
-            ? getQualityGradeBadgeHtml(p.grade || 'Premium', '0.65rem')
-            : `<span style="display:inline-block; font-size:0.65rem; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:3px; padding:1px 4px; font-weight:700;">\u2B50 ${p.grade || 'Premium'}</span>`;
-        const materialSpecText = p.material ? `${p.material} | ` : '';
-
-        const variantToggleHtml = varsList.length > 0 ? `
-            <div style="margin:4px 0;">
-                <div style="font-size:0.65rem; font-weight:800; color:#475569; margin-bottom:2px; text-transform:uppercase;">${p.variantLabel || 'Select Option'}:</div>
-                <div style="display:flex; flex-wrap:wrap; gap:3px; background:#f1f5f9; padding:3px; border-radius:6px;">
-                    ${varsList.map(v => `
-                        <button type="button" onclick="event.stopPropagation(); setAdminCardVariant('${p.id}', '${v.id}')" style="flex:1; min-width:fit-content; border:none; padding:3px 6px; font-size:0.72rem; border-radius:4px; cursor:pointer; font-weight:700; ${activeVarId === v.id ? 'background:#0e254f; color:#fff;' : 'background:transparent; color:#475569;'}">${v.name}</button>
-                    `).join('')}
-                </div>
-            </div>
-        ` : '';
-
-        const card = document.createElement('div');
-        card.className = `catalog-card ${anyInCart ? 'in-cart' : ''}`;
-        card.id = `acard-${p.id}`;
-        card.innerHTML = `
-            <div class="catalog-image-box">
-                ${imgHtml}
-            </div>
-            <div class="catalog-card-details">
-                <h4>${p.model}</h4>
-                <div class="catalog-specs-row">${gradeBadge} ${materialSpecText}${p.colour || ''}</div>
-                <div class="catalog-stock-status ${p.stock <= 5 ? 'text-danger' : 'text-success'}">
-                    Stock: ${p.stock} pcs ${isDual ? `(${Math.floor(p.stock / p.boxQty)} bxs)` : ''}
-                </div>
-                ${dualCartSummary}
-            </div>
-            ${variantToggleHtml}
-            ${isDual ? `
-                <div style="display:flex; gap:4px; margin:4px 0; background:#f1f5f9; padding:2px; border-radius:6px;">
-                    <button type="button" class="unit-toggle-btn" onclick="setAdminCardUnit('${p.id}', 'box')" style="flex:1; border:none; padding:3px 4px; font-size:0.75rem; border-radius:4px; cursor:pointer; font-weight:600; ${activeUnit === 'box' ? 'background:#2563eb; color:#fff; box-shadow:0 1px 2px rgba(0,0,0,0.1);' : 'background:transparent; color:#64748b;'}">📦 Box (${p.boxQty})</button>
-                    <button type="button" class="unit-toggle-btn" onclick="setAdminCardUnit('${p.id}', 'pcs')" style="flex:1; border:none; padding:3px 4px; font-size:0.75rem; border-radius:4px; cursor:pointer; font-weight:600; ${activeUnit === 'pcs' ? 'background:#fff; color:#0f172a; box-shadow:0 1px 2px rgba(0,0,0,0.1);' : 'background:transparent; color:#64748b;'}">Loose Pcs</button>
-                </div>
-            ` : ''}
-            ${!isStaff ? `
-                <div class="catalog-price-row">
-                    <span>${activeUnit === 'box' ? 'Box Rate' : 'Price'}</span>
-                    <strong style="text-align:right;">
-                        ₹${pricing.price.toLocaleString('en-IN')}${activeUnit === 'box' ? `<span style="font-size:0.7rem; font-weight:normal; color:#64748b; display:block;">/pc (₹${(pricing.price * p.boxQty).toLocaleString('en-IN')}/box)</span>` : '/pc'}
-                    </strong>
-                </div>
-            ` : `
-                <div class="catalog-price-row">
-                    <span>Weight</span>
-                    <strong>${(p.weight || 0) * (activeUnit === 'box' ? p.boxQty : 1)} kg ${activeUnit === 'box' ? '/box' : ''}</strong>
-                </div>
-            `}
-            <div class="qty-adjuster-group">
-                <button type="button" class="qty-adj-btn" onclick="event.stopPropagation(); adminQtyChange('${p.id}', -1, '${activeUnit}', '${activeVarId}')">−</button>
-                <input type="number" class="qty-adj-val" id="aqty-${p.id}" value="${qty}" onchange="adminQtySet('${p.id}', this.value, '${activeUnit}', '${activeVarId}')" onclick="event.stopPropagation()">
-                <button type="button" class="qty-adj-btn" onclick="event.stopPropagation(); adminQtyChange('${p.id}', +1, '${activeUnit}', '${activeVarId}')">+</button>
-            </div>
-            ${activeUnit === 'box' && qty > 0 ? `<div style="text-align:center; font-size:0.7rem; color:#2563eb; margin-top:2px; font-weight:600;">= ${qty * p.boxQty} total pcs</div>` : ''}
-        `;
-        grid.appendChild(card);
+    const maxOrderDisplay = window._orderCatalogLimit || 60;
+    const sliceToRender = prods.slice(0, maxOrderDisplay);
+    const frag = document.createDocumentFragment();
+    sliceToRender.forEach(p => {
+        frag.appendChild(buildAdminOrderCardElement(p, merchant, isMasterAdmin, isStaff));
     });
+    if (prods.length > maxOrderDisplay) {
+        const moreWrap = document.createElement('div');
+        moreWrap.style.cssText = 'grid-column: 1 / -1; text-align:center; padding:1rem 0;';
+        moreWrap.innerHTML = `<button type="button" class="btn btn-secondary" style="padding:0.55rem 1.35rem; font-weight:700; border-radius:6px;" onclick="window._orderCatalogLimit = (window._orderCatalogLimit || 60) + 60; renderOrderCatalog();"><i class="fa-solid fa-angles-down"></i> Showing ${maxOrderDisplay} of ${prods.length} Products — Load More</button>`;
+        frag.appendChild(moreWrap);
+    }
+    grid.appendChild(frag);
 }
 
 function getAdminSVG(category) {
@@ -3650,7 +3695,7 @@ function getAdminSVG(category) {
 function setAdminCardVariant(prodId, variantId) {
     window.adminCardVariants = window.adminCardVariants || {};
     window.adminCardVariants[prodId] = variantId;
-    renderOrderCatalog();
+    if (!updateSingleAdminOrderCard(prodId)) renderOrderCatalog();
 }
 window.setAdminCardVariant = setAdminCardVariant;
 
@@ -3727,7 +3772,7 @@ function adminQtySet(prodId, value, unit = 'pcs', variantId = '') {
         });
     }
 
-    renderOrderCatalog();
+    if (!updateSingleAdminOrderCard(prodId)) renderOrderCatalog();
     renderOrderTable();
 }
 
@@ -7103,33 +7148,46 @@ window.nextLightboxSlide = nextLightboxSlide;
 
 // ---- Mobile Responsive Tables Auto-Labeler ----
 function applyMobileTableLabels() {
+    if (typeof window !== 'undefined' && window.innerWidth > 900) return;
     document.querySelectorAll('.data-table, .excel-table').forEach(table => {
         const headers = Array.from(table.querySelectorAll('thead th')).map(th => th.textContent.trim());
-        table.querySelectorAll('tbody tr').forEach(tr => {
-            Array.from(tr.querySelectorAll('td')).forEach((td, i) => {
-                if (headers[i] && !td.hasAttribute('data-label')) {
-                    td.setAttribute('data-label', headers[i]);
+        if (headers.length === 0) return;
+        table.querySelectorAll('tbody tr:not([data-lbl-done])').forEach(tr => {
+            tr.setAttribute('data-lbl-done', '1');
+            const cells = tr.children;
+            for (let i = 0; i < cells.length; i++) {
+                if (headers[i] && !cells[i].hasAttribute('data-label')) {
+                    cells[i].setAttribute('data-label', headers[i]);
                 }
-            });
+            }
         });
     });
 }
-// Run periodically or on mutations to catch newly rendered tables
+const _debouncedApplyMobileLabels = (typeof debounce === 'function')
+    ? debounce(applyMobileTableLabels, 200)
+    : (() => applyMobileTableLabels());
+// Observe only real row/table insertions (never clock ticks) and debounce
 const observer = new MutationObserver((mutations) => {
-    let shouldUpdate = false;
-    for (let m of mutations) {
-        if (m.addedNodes.length > 0) {
-            shouldUpdate = true;
-            break;
+    if (typeof window !== 'undefined' && window.innerWidth > 900) return;
+    let hasTableOrRow = false;
+    for (let i = 0; i < mutations.length; i++) {
+        const added = mutations[i].addedNodes;
+        for (let j = 0; j < added.length; j++) {
+            const n = added[j];
+            if (n.nodeType === 1 && (n.tagName === 'TR' || n.tagName === 'TABLE' || n.tagName === 'TBODY' || (n.querySelector && n.querySelector('tr,table')))) {
+                hasTableOrRow = true;
+                break;
+            }
         }
+        if (hasTableOrRow) break;
     }
-    if (shouldUpdate) {
-        applyMobileTableLabels();
-    }
+    if (hasTableOrRow) _debouncedApplyMobileLabels();
 });
 document.addEventListener('DOMContentLoaded', () => {
-    observer.observe(document.body, { childList: true, subtree: true });
+    const mainRoot = document.querySelector('.main-content') || document.body;
+    observer.observe(mainRoot, { childList: true, subtree: true });
     applyMobileTableLabels();
+    window.addEventListener('resize', _debouncedApplyMobileLabels, { passive: true });
 });
 
 
@@ -7227,13 +7285,6 @@ function renderDealerRequests() {
         `;
         container.appendChild(card);
     });
-
-    if (matchingOrders.length > maxDisplay) {
-        const loadMoreDiv = document.createElement("div");
-        loadMoreDiv.style.cssText = "text-align:center; margin: 1.5rem 0;";
-        loadMoreDiv.innerHTML = `<button class="btn btn-secondary" style="padding:0.6rem 1.4rem; font-weight:700; border-radius:6px;" onclick="window._ordersDisplayLimit = (window._ordersDisplayLimit || 60) + 60; renderOrdersList();"><i class="fa-solid fa-angles-down"></i> Showing ${maxDisplay} of ${matchingOrders.length} Orders - Load More</button>`;
-        container.appendChild(loadMoreDiv);
-    }
 }
 
 function approveDealerRequest(reqId) {
@@ -9281,24 +9332,32 @@ function removePendingProductPhoto(idx) {
 }
 window.removePendingProductPhoto = removePendingProductPhoto;
 
-// Listen to realtime cloud sync events from Firebase across devices
-window.addEventListener('bms_remote_sync', function() {
-    console.log("Admin Portal: Firebase bms_remote_sync received, refreshing views...");
+// Listen to realtime cloud sync events from Firebase across devices (lightweight: active tab is refreshed by refreshCurrentTab)
+window.addEventListener('bms_remote_sync', function(ev) {
+    const sec = (ev && ev.detail && ev.detail.section) ? ev.detail.section : 'all';
+    console.log("Admin Portal: Firebase bms_remote_sync received (" + sec + ")");
     try {
-        if (typeof renderMerchantsGrid === 'function') renderMerchantsGrid();
-        if (typeof renderDealerRequests === 'function') renderDealerRequests();
-        if (typeof renderOrdersList === 'function') renderOrdersList();
-        if (typeof renderStockTable === 'function') renderStockTable();
-        if (typeof renderOrderCatalog === 'function') renderOrderCatalog();
-        if (typeof renderCategoryManagerList === 'function') renderCategoryManagerList();
-        if (typeof renderAdminCategoryTabs === 'function') renderAdminCategoryTabs();
-        if (typeof populateStockModalCategories === 'function') populateStockModalCategories();
-        if (typeof renderDashboard === 'function') renderDashboard();
-        if (typeof renderLedgerTable === 'function') renderLedgerTable();
-        if (typeof renderOffersAdmin === 'function') renderOffersAdmin();
-        if (typeof renderAdminBanners === 'function') renderAdminBanners();
-        if (typeof renderAdminCategoryCards === 'function') renderAdminCategoryCards();
-        if (typeof renderStockValuation === 'function') renderStockValuation();
+        if (sec === 'all' || sec === 'categories' || sec === 'categoryTree') {
+            if (typeof renderAdminCategoryTabs === 'function') renderAdminCategoryTabs();
+            const stockModal = document.getElementById('add-stock-modal');
+            if (stockModal && stockModal.style.display && stockModal.style.display !== 'none' && typeof populateStockModalCategories === 'function') {
+                populateStockModalCategories();
+            }
+            const catMgrModal = document.getElementById('category-manager-modal');
+            if (catMgrModal && catMgrModal.style.display && catMgrModal.style.display !== 'none' && typeof renderCategoryManagerList === 'function') {
+                renderCategoryManagerList();
+            }
+        }
+        if (sec === 'all' || sec === 'qualityGrades') {
+            const stockModal = document.getElementById('add-stock-modal');
+            if (stockModal && stockModal.style.display && stockModal.style.display !== 'none') populateStockGradeDropdown();
+            const gmModal = document.getElementById('grade-manager-modal');
+            if (gmModal && gmModal.style.display && gmModal.style.display !== 'none') renderGradeManagerModalList();
+            const merchModal = document.getElementById('merchant-modal');
+            if (merchModal && merchModal.style.display && merchModal.style.display !== 'none') {
+                renderPartyGradeCheckboxes('merchant-grades-list', 'merchant-grade-chk', getCheckedPartyGradesFromDOM('merchant-grades-list', ['Premium', 'ROK']));
+            }
+        }
     } catch(err) {
         console.warn("Admin remote sync UI update error:", err);
     }
@@ -11226,10 +11285,5 @@ if (typeof document !== 'undefined') {
         renderPartyGradeCheckboxes('merchant-grades-list', 'merchant-grade-chk', ['Premium', 'ROK']);
     });
 }
-if (typeof window !== 'undefined') {
-    window.addEventListener('bms_remote_sync', () => {
-        populateStockGradeDropdown();
-        renderPartyGradeCheckboxes('merchant-grades-list', 'merchant-grade-chk', getCheckedPartyGradesFromDOM('merchant-grades-list', ['Premium', 'ROK']));
-    });
-}
+// Quality Grade initialization happens in DOMContentLoaded above; remote sync handled in main bms_remote_sync listener above.
 
