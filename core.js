@@ -958,6 +958,9 @@ function normalizeLoadedState(targetState) {
         targetState.subSubCategoryTree = JSON.parse(JSON.stringify(DEFAULT_SUB_SUB_CATEGORY_TREE));
     }
     if (!targetState.categoryMeta) targetState.categoryMeta = {};
+    if (!targetState.specTemplates || typeof targetState.specTemplates !== 'object' || Array.isArray(targetState.specTemplates)) {
+        targetState.specTemplates = {};
+    }
     (targetState.categories || []).forEach(c => {
         if (!targetState.categoryMeta[c]) targetState.categoryMeta[c] = { isPublic: true };
     });
@@ -1365,7 +1368,7 @@ function initFirebaseSync() {
             const lightSections = [
                 'merchants', 'orders', 'dealerRequests', 'dealerActivities', 'ledger',
                 'offers', 'qualityGrades', 'categories', 'categoryTree', 'subSubCategoryTree',
-                'categoryMeta', 'settings', 'homeBanners', 'homeCategoryCards', 'otpRequests',
+                'categoryMeta', 'specTemplates', 'settings', 'homeBanners', 'homeCategoryCards', 'otpRequests',
                 'deletedProductIds', 'deletedOrderIds', 'deletedMerchantIds', 'deletedDealerRequestIds'
             ];
 
@@ -1502,7 +1505,7 @@ function initFirebaseSync() {
                 [
                     'merchants', 'orders', 'dealerRequests', 'dealerActivities', 'ledger',
                     'offers', 'qualityGrades', 'categories', 'categoryTree', 'subSubCategoryTree',
-                    'categoryMeta', 'settings', 'homeBanners', 'homeCategoryCards', 'otpRequests',
+                    'categoryMeta', 'specTemplates', 'settings', 'homeBanners', 'homeCategoryCards', 'otpRequests',
                     'deletedProductIds', 'deletedOrderIds', 'deletedMerchantIds', 'deletedDealerRequestIds'
                 ].forEach(sec => {
                     try { _sectionBootJsonCache[sec] = JSON.stringify(remoteVal[sec] === undefined ? null : remoteVal[sec]); } catch (e) {}
@@ -2033,7 +2036,7 @@ function pushSectionsToFirebase(sectionsArr = [], fromFlush = false) {
         const sectionData = {};
         const snapKeys = queuedSecs.length > 0
             ? queuedSecs.filter(k => k && k !== 'products')
-            : ['categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta', 'qualityGrades', 'merchants', 'ledger', 'offers', 'settings', 'homeBanners', 'homeCategoryCards'];
+            : ['categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta', 'qualityGrades', 'specTemplates', 'merchants', 'ledger', 'offers', 'settings', 'homeBanners', 'homeCategoryCards'];
         snapKeys.forEach(k => {
             if (state && state[k] !== undefined) {
                 sectionData[k] = JSON.parse(JSON.stringify(state[k]));
@@ -2087,7 +2090,7 @@ function pushSectionsToFirebase(sectionsArr = [], fromFlush = false) {
         // General Admin save without explicit section list: push non-product sections safely
         // ('products' is NEVER blindly overwritten by unrelated saves — products use atomic cloudSaveProduct/cloudPatchProduct)
         const childKeys = [
-            'categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta', 'qualityGrades',
+            'categories', 'categoryTree', 'subSubCategoryTree', 'categoryMeta', 'qualityGrades', 'specTemplates',
             'merchants', 'ledger', 'offers', 'settings',
             'homeBanners', 'homeCategoryCards', 'dealerActivities', 'otpRequests',
             'deletedProductIds', 'deletedMerchantIds', 'deletedOrderIds', 'deletedDealerRequestIds'
@@ -4447,6 +4450,50 @@ const SPECS_TEMPLATES = {
 };
 window.SPECS_TEMPLATES = SPECS_TEMPLATES;
 
+function getEffectiveSpecTemplate(templateId) {
+    const id = templateId || 'general';
+    const base = SPECS_TEMPLATES[id] || SPECS_TEMPLATES.general;
+    const savedMap = (typeof state !== 'undefined' && state && state.specTemplates && typeof state.specTemplates === 'object') ? state.specTemplates : {};
+    const saved = savedMap[id];
+    if (saved && typeof saved === 'object') {
+        const mergedFields = Array.isArray(saved.fields) ? saved.fields.filter(f => f && (f.key || f.label)).map(f => ({
+            kind: f.kind || (f.key ? 'std' : 'custom'),
+            key: f.key || '',
+            label: String(f.label || f.key || '').trim(),
+            placeholder: f.placeholder || '',
+            default: f.default !== undefined ? String(f.default) : ''
+        })) : (base.fields || []).map(f => ({ ...f, kind: 'std' }));
+        return {
+            id: id,
+            label: saved.label || base.label || id,
+            isCustomized: true,
+            fields: mergedFields,
+            defaultFeatures: Array.isArray(saved.defaultFeatures) ? [...saved.defaultFeatures] : [...(base.defaultFeatures || [])]
+        };
+    }
+    return {
+        id: base.id || id,
+        label: base.label || id,
+        isCustomized: false,
+        fields: (base.fields || []).map(f => ({ ...f, kind: 'std' })),
+        defaultFeatures: [...(base.defaultFeatures || [])]
+    };
+}
+window.getEffectiveSpecTemplate = getEffectiveSpecTemplate;
+
+function getAllSpecTemplatesMap() {
+    const map = {};
+    Object.keys(SPECS_TEMPLATES).forEach(k => {
+        map[k] = getEffectiveSpecTemplate(k);
+    });
+    const savedMap = (typeof state !== 'undefined' && state && state.specTemplates && typeof state.specTemplates === 'object') ? state.specTemplates : {};
+    Object.keys(savedMap).forEach(k => {
+        if (!map[k]) map[k] = getEffectiveSpecTemplate(k);
+    });
+    return map;
+}
+window.getAllSpecTemplatesMap = getAllSpecTemplatesMap;
+
 function detectSpecsTemplate(category, subcategory, model) {
     const text = `${category || ''} ${subcategory || ''} ${model || ''}`.toLowerCase();
     if (text.includes('sink') || text.includes('kitchen')) return 'sink';
@@ -4459,41 +4506,63 @@ window.detectSpecsTemplate = detectSpecsTemplate;
 
 function getProductSpecs(p) {
     if (!p) return null;
-    const cat = (p.category || '').toLowerCase();
     const sub = (p.subcategory || p.subCategory || '').toLowerCase();
     const model = (p.model || '').toLowerCase();
-    
+
     // Existing user-saved specs
     const userSpecs = p.specs || {};
-    const templateId = userSpecs.template || detectSpecsTemplate(p.category, p.subcategory, p.model);
-    const tmpl = SPECS_TEMPLATES[templateId] || SPECS_TEMPLATES.general;
+    const isConfigured = userSpecs.isCustomConfigured === true;
+    const templateId = userSpecs.template || detectSpecsTemplate(p.category, p.subcategory || p.subCategory, p.model);
+    const tmpl = getEffectiveSpecTemplate(templateId);
 
-    // Build specs object with backward compatibility
+    const parsedFeatures = Array.isArray(userSpecs.keyFeatures)
+        ? userSpecs.keyFeatures
+        : (typeof userSpecs.keyFeatures === 'string' && userSpecs.keyFeatures.trim()
+            ? userSpecs.keyFeatures.split(/[\n,]+/).map(s => s.trim()).filter(Boolean)
+            : []);
+
+    // When isCustomConfigured is true, strictly keep empty fields empty (NEVER inject fake fallback defaults!)
     const specs = {
         template: templateId,
-        dimensionsMm: userSpecs.dimensionsMm || tmpl.fields.find(f => f.key === 'dimensionsMm')?.default || "695 x 385 x 690 mm",
-        dimensionsInches: userSpecs.dimensionsInches || tmpl.fields.find(f => f.key === 'dimensionsInches')?.default || '27.4" x 15.2" x 27.2"',
-        colorFinish: userSpecs.colorFinish || (p.colour ? `${p.colour} (UltraClean Gloss)` : (tmpl.fields.find(f => f.key === 'colorFinish')?.default || 'Pure White')),
-        warranty: userSpecs.warranty || tmpl.fields.find(f => f.key === 'warranty')?.default || '10 Years Warranty',
-        mrp: (userSpecs.mrp !== undefined && userSpecs.mrp !== null && userSpecs.mrp !== '') ? Number(userSpecs.mrp) : (p.price ? Math.round(p.price * 1.55) : 10400),
+        isCustomConfigured: isConfigured,
+        orderedFields: Array.isArray(userSpecs.orderedFields) ? userSpecs.orderedFields : null,
+        dimensionsMm: isConfigured
+            ? (userSpecs.dimensionsMm !== undefined && userSpecs.dimensionsMm !== null ? String(userSpecs.dimensionsMm) : '')
+            : (userSpecs.dimensionsMm || tmpl.fields.find(f => f.key === 'dimensionsMm')?.default || "695 x 385 x 690 mm"),
+        dimensionsInches: isConfigured
+            ? (userSpecs.dimensionsInches !== undefined && userSpecs.dimensionsInches !== null ? String(userSpecs.dimensionsInches) : '')
+            : (userSpecs.dimensionsInches || tmpl.fields.find(f => f.key === 'dimensionsInches')?.default || '27.4" x 15.2" x 27.2"'),
+        colorFinish: isConfigured
+            ? (userSpecs.colorFinish !== undefined && userSpecs.colorFinish !== null ? String(userSpecs.colorFinish) : '')
+            : (userSpecs.colorFinish || (p.colour ? `${p.colour} (UltraClean Gloss)` : (tmpl.fields.find(f => f.key === 'colorFinish')?.default || 'Pure White'))),
+        warranty: isConfigured
+            ? (userSpecs.warranty !== undefined && userSpecs.warranty !== null ? String(userSpecs.warranty) : '')
+            : (userSpecs.warranty || tmpl.fields.find(f => f.key === 'warranty')?.default || '10 Years Warranty'),
+        mrp: (userSpecs.mrp !== undefined && userSpecs.mrp !== null && userSpecs.mrp !== '')
+            ? Number(userSpecs.mrp)
+            : (isConfigured ? null : (p.price ? Math.round(p.price * 1.55) : 10400)),
         cadBlueprintUrl: userSpecs.cadBlueprintUrl || null,
-        keyFeatures: (Array.isArray(userSpecs.keyFeatures) && userSpecs.keyFeatures.length > 0)
-            ? userSpecs.keyFeatures
-            : (typeof userSpecs.keyFeatures === 'string' && userSpecs.keyFeatures.trim())
-                ? userSpecs.keyFeatures.split(',').map(s => s.trim()).filter(Boolean)
-                : tmpl.defaultFeatures,
+        keyFeatures: isConfigured
+            ? parsedFeatures
+            : (parsedFeatures.length > 0 ? parsedFeatures : (tmpl.defaultFeatures || [])),
         customSpecs: Array.isArray(userSpecs.customSpecs) ? userSpecs.customSpecs : []
     };
 
-    // Category-specific fields copied from userSpecs or template default
-    tmpl.fields.forEach(f => {
-        if (!specs[f.key]) {
-            specs[f.key] = userSpecs[f.key] !== undefined ? userSpecs[f.key] : (userSpecs.isCustomConfigured ? '' : f.default);
+    Object.keys(userSpecs).forEach(k => {
+        if (specs[k] === undefined) {
+            specs[k] = userSpecs[k];
         }
     });
 
-    // Toilet specifics fallback
-    if (templateId === 'toilet') {
+    // Category-specific fields copied from userSpecs (or template default ONLY for unconfigured legacy products)
+    (tmpl.fields || []).forEach(f => {
+        if (f.key && specs[f.key] === undefined) {
+            specs[f.key] = userSpecs[f.key] !== undefined ? userSpecs[f.key] : (isConfigured ? '' : (f.default || ''));
+        }
+    });
+
+    // Legacy toilet specifics fallback (strictly skipped for user-configured products!)
+    if (!isConfigured && templateId === 'toilet') {
         if (!specs.flushingSystem) specs.flushingSystem = userSpecs.flushingSystem || "4D Tornado Whirlpool / 100% Rimless Siphonic";
         if (!specs.installation) {
             if (sub.includes('p-trap') || model.includes('p-trap') || model.includes('p trap')) {
@@ -4513,6 +4582,111 @@ function getProductSpecs(p) {
     return specs;
 }
 window.getProductSpecs = getProductSpecs;
+
+function getOrderedProductSpecRows(p, specsObj = null) {
+    const specs = specsObj || getProductSpecs(p) || {};
+    const templateId = specs.template || detectSpecsTemplate(p?.category, p?.subcategory || p?.subCategory, p?.model);
+    const tmpl = getEffectiveSpecTemplate(templateId);
+    const isConfigured = specs.isCustomConfigured === true;
+    const isValidVal = (v) => {
+        if (v === undefined || v === null) return false;
+        const s = String(v).trim();
+        if (!s) return false;
+        const lo = s.toLowerCase();
+        if (lo === 'n/a') return false;
+        if (!isConfigured && lo === 'standard') return false;
+        return true;
+    };
+
+    const rows = [];
+    const customList = Array.isArray(specs.customSpecs) ? specs.customSpecs : [];
+    const consumedCustomIdx = new Set();
+
+    if (Array.isArray(specs.orderedFields) && specs.orderedFields.length > 0) {
+        specs.orderedFields.forEach(item => {
+            if (!item || !item.label) return;
+            if (item.kind === 'std' && item.key) {
+                const val = specs[item.key] !== undefined ? specs[item.key] : item.value;
+                if (isValidVal(val)) {
+                    rows.push({ label: String(item.label).trim(), value: String(val).trim() });
+                }
+            } else {
+                let val = item.value;
+                const matchIdx = customList.findIndex((cs, idx) => !consumedCustomIdx.has(idx) && cs && String(cs.label || '').trim().toLowerCase() === String(item.label || '').trim().toLowerCase());
+                if (matchIdx >= 0) {
+                    consumedCustomIdx.add(matchIdx);
+                    if (!isValidVal(val)) val = customList[matchIdx].value;
+                }
+                if (isValidVal(val)) {
+                    rows.push({ label: String(item.label).trim(), value: String(val).trim() });
+                }
+            }
+        });
+        customList.forEach((cs, idx) => {
+            if (!consumedCustomIdx.has(idx) && cs && cs.label && isValidVal(cs.value)) {
+                rows.push({ label: String(cs.label).trim(), value: String(cs.value).trim() });
+            }
+        });
+        return rows;
+    }
+
+    if (tmpl && Array.isArray(tmpl.fields) && tmpl.fields.length > 0) {
+        tmpl.fields.forEach(f => {
+            if (!f || !f.label) return;
+            if (f.kind === 'custom' || !f.key) {
+                const matchIdx = customList.findIndex((cs, idx) => !consumedCustomIdx.has(idx) && cs && String(cs.label || '').trim().toLowerCase() === String(f.label || '').trim().toLowerCase());
+                if (matchIdx >= 0) {
+                    consumedCustomIdx.add(matchIdx);
+                    if (isValidVal(customList[matchIdx].value)) {
+                        rows.push({ label: String(f.label).trim(), value: String(customList[matchIdx].value).trim() });
+                    }
+                }
+            } else {
+                const val = specs[f.key] !== undefined ? specs[f.key] : (p ? p[f.key] : '');
+                if (isValidVal(val)) {
+                    rows.push({ label: f.label, value: String(val).trim() });
+                }
+            }
+        });
+    }
+
+    if (rows.length === 0 && !isConfigured) {
+        const standardKeys = [
+            { key: 'dimensionsMm', label: 'Dimensions (Millimeters)' },
+            { key: 'dimensionsInches', label: 'Dimensions (Inches)' },
+            { key: 'materialGrade', label: 'Material & Grade' },
+            { key: 'bowlType', label: 'Bowl Configuration' },
+            { key: 'thickness', label: 'Thickness / Gauge' },
+            { key: 'soundDeadening', label: 'Sound Dampening' },
+            { key: 'mountingType', label: 'Mounting / Vessel Type' },
+            { key: 'overflowType', label: 'Overflow & Waste Specification' },
+            { key: 'flushingSystem', label: 'Flushing System' },
+            { key: 'installation', label: 'Installation / Mounting' },
+            { key: 'seatCover', label: 'Seat Cover Specification' },
+            { key: 'ceramicVitrification', label: 'Ceramic Vitrification' },
+            { key: 'bodyMaterial', label: 'Body Material' },
+            { key: 'cartridge', label: 'Cartridge Specification' },
+            { key: 'flowType', label: 'Flow & Aerator Type' },
+            { key: 'colorFinish', label: 'Color & Finish' },
+            { key: 'warranty', label: 'Warranty Coverage' }
+        ];
+        standardKeys.forEach(item => {
+            const val = specs[item.key] || (p ? p[item.key] : '');
+            if (isValidVal(val)) {
+                rows.push({ label: item.label, value: String(val).trim() });
+            }
+        });
+    }
+
+    customList.forEach((cs, idx) => {
+        if (!consumedCustomIdx.has(idx) && cs && cs.label && isValidVal(cs.value)) {
+            rows.push({ label: String(cs.label).trim(), value: String(cs.value).trim() });
+        }
+    });
+
+    return rows;
+}
+window.getOrderedProductSpecRows = getOrderedProductSpecRows;
 
 function getSpecsCADBlueprintSVG(p, specs) {
     const templateId = (specs && specs.template) ? specs.template : detectSpecsTemplate(p?.category, p?.subcategory, p?.model);

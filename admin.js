@@ -1561,10 +1561,17 @@ function openAddProductModal() {
     toggleVariantFields();
 
     const tmplSelect = document.getElementById("stock-spec-template-select");
-    const defaultTmpl = "toilet";
-    if (tmplSelect) tmplSelect.value = defaultTmpl;
+    const detectedCatTmpl = (typeof detectSpecsTemplate === 'function')
+        ? detectSpecsTemplate(document.getElementById("stock-category")?.value || "", document.getElementById("stock-subcategory")?.value || "", "")
+        : "toilet";
+    const defaultTmpl = detectedCatTmpl || "toilet";
+    if (typeof refreshSpecTemplateSelectOptions === 'function') {
+        refreshSpecTemplateSelectOptions(defaultTmpl);
+    } else if (tmplSelect) {
+        tmplSelect.value = defaultTmpl;
+    }
     if (typeof renderStockSpecFields === 'function') {
-        renderStockSpecFields(defaultTmpl, {});
+        renderStockSpecFields(defaultTmpl, {}, false);
     }
     const customList = document.getElementById("stock-custom-specs-list");
     if (customList) customList.innerHTML = "";
@@ -1669,23 +1676,18 @@ function openEditProductModal(id) {
 
     const specs = p.specs || {};
     const templateId = specs.template || (typeof detectSpecsTemplate === 'function' ? detectSpecsTemplate(p.category, p.subcategory || p.subCategory, p.model) : 'toilet');
-    const tmplSelect = document.getElementById("stock-spec-template-select");
-    if (tmplSelect) tmplSelect.value = templateId;
+    if (typeof refreshSpecTemplateSelectOptions === 'function') {
+        refreshSpecTemplateSelectOptions(templateId);
+    } else {
+        const tmplSelect = document.getElementById("stock-spec-template-select");
+        if (tmplSelect) tmplSelect.value = templateId;
+    }
     if (typeof renderStockSpecFields === 'function') {
-        renderStockSpecFields(templateId, specs);
+        renderStockSpecFields(templateId, specs, true);
     }
 
     const customList = document.getElementById("stock-custom-specs-list");
-    if (customList) {
-        customList.innerHTML = "";
-        if (Array.isArray(specs.customSpecs)) {
-            specs.customSpecs.forEach(cs => {
-                if (cs && cs.label && typeof addStockCustomSpecRow === 'function') {
-                    addStockCustomSpecRow(cs.label, cs.value || "");
-                }
-            });
-        }
-    }
+    if (customList) customList.innerHTML = "";
 
     if (document.getElementById("stock-spec-mrp")) document.getElementById("stock-spec-mrp").value = (specs.mrp !== undefined && specs.mrp !== null) ? specs.mrp : "";
     if (document.getElementById("stock-spec-features")) {
@@ -1742,22 +1744,30 @@ function handleNewProduct(e) {
     const specFeatures = specFeaturesRaw ? specFeaturesRaw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean) : [];
     const tmplSelect = document.getElementById("stock-spec-template-select");
     const chosenTemplate = (tmplSelect && tmplSelect.value) ? tmplSelect.value : "toilet";
+    if (typeof syncDomToStockSpecRows === 'function') syncDomToStockSpecRows();
+    const collectedOrdered = (typeof getCollectedUnifiedSpecs === 'function') ? getCollectedUnifiedSpecs() : null;
     const specsObj = {
         template: chosenTemplate,
         isCustomConfigured: true,
         mrp: document.getElementById("stock-spec-mrp") && document.getElementById("stock-spec-mrp").value ? parseFloat(document.getElementById("stock-spec-mrp").value) : null,
         keyFeatures: specFeatures,
         cadBlueprintUrl: document.getElementById("stock-spec-cad-base64") ? document.getElementById("stock-spec-cad-base64").value : null,
-        customSpecs: typeof getStockCustomSpecs === 'function' ? getStockCustomSpecs() : []
+        customSpecs: collectedOrdered ? collectedOrdered.customSpecs : (typeof getStockCustomSpecs === 'function' ? getStockCustomSpecs() : []),
+        orderedFields: collectedOrdered ? collectedOrdered.orderedFields : []
     };
 
-    // Collect all dynamic category template field values
-    const dynamicInputs = document.querySelectorAll("#stock-specs-dynamic-fields input[data-spec-key]");
-    dynamicInputs.forEach(inp => {
-        if (inp.dataset && inp.dataset.specKey) {
-            specsObj[inp.dataset.specKey] = inp.value.trim();
-        }
-    });
+    if (collectedOrdered && collectedOrdered.stdValues) {
+        Object.entries(collectedOrdered.stdValues).forEach(([k, v]) => {
+            specsObj[k] = v;
+        });
+    } else {
+        const dynamicInputs = document.querySelectorAll("#stock-specs-dynamic-fields input[data-spec-key]");
+        dynamicInputs.forEach(inp => {
+            if (inp.dataset && inp.dataset.specKey) {
+                specsObj[inp.dataset.specKey] = inp.value.trim();
+            }
+        });
+    }
 
     const saveProd = async (imagesArr) => {
         const submitBtn = document.querySelector('#add-stock-form button[type="submit"]');
@@ -2088,91 +2098,313 @@ function getStockSpecFieldHintHtml(fieldKey) {
     return "";
 }
 
-function renderStockSpecFieldHtml(field, value) {
-    if (!field) return "";
-    const hint = getStockSpecFieldHintHtml(field.key);
-    return `
-        <div class="form-group">
-            <label style="font-weight:600; font-size:0.75rem; color:#94a3b8; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-                <span>${field.label}</span>
-                ${hint}
-            </label>
-            <input type="text" data-spec-key="${field.key}" id="stock-spec-${field.key}" value="${escapeHtml(String(value))}" placeholder="${escapeHtml(field.placeholder)}" style="background:#1e293b; color:#fff; border:1px solid #334155; padding:0.4rem; border-radius:4px; width:100%; box-sizing:border-box;">
-        </div>
-    `;
+let _stockSpecRows = [];
+
+function _newSpecRowId() {
+    return 'srow-' + Date.now() + '-' + Math.floor(Math.random() * 10000);
 }
 
-function renderStockSpecFields(templateId, values = {}) {
+function refreshSpecTemplateSelectOptions(selectedId = null) {
+    const sel = document.getElementById("stock-spec-template-select");
+    if (!sel) return;
+    const curVal = selectedId || sel.value || 'toilet';
+    const tmplMap = (typeof getAllSpecTemplatesMap === 'function')
+        ? getAllSpecTemplatesMap()
+        : (window.SPECS_TEMPLATES || {});
+    let html = '';
+    Object.values(tmplMap).forEach(t => {
+        if (!t || !t.id) return;
+        const badge = t.isCustomized ? ' ★ (Saved)' : '';
+        html += `<option value="${escapeHtml(t.id)}">${escapeHtml(t.label || t.id)}${badge}</option>`;
+    });
+    sel.innerHTML = html;
+    if (tmplMap[curVal]) sel.value = curVal;
+
+    const resetBtn = document.getElementById("btn-reset-spec-template");
+    if (resetBtn) {
+        const activeTmpl = tmplMap[sel.value];
+        resetBtn.style.display = (activeTmpl && activeTmpl.isCustomized) ? 'inline-flex' : 'none';
+    }
+}
+window.refreshSpecTemplateSelectOptions = refreshSpecTemplateSelectOptions;
+
+function syncDomToStockSpecRows() {
+    const container = document.getElementById("stock-specs-dynamic-fields");
+    if (!container || !Array.isArray(_stockSpecRows)) return;
+    container.querySelectorAll("[data-spec-idx]").forEach(el => {
+        const idx = parseInt(el.getAttribute("data-spec-idx"), 10);
+        if (isNaN(idx) || !_stockSpecRows[idx]) return;
+        if (el.classList.contains("spec-row-label")) {
+            _stockSpecRows[idx].label = el.value;
+        } else if (el.classList.contains("spec-row-val") || el.hasAttribute("data-spec-key")) {
+            _stockSpecRows[idx].value = el.value;
+        }
+    });
+}
+window.syncDomToStockSpecRows = syncDomToStockSpecRows;
+
+function onStockSpecFieldInput(idx, val) {
+    if (_stockSpecRows[idx]) _stockSpecRows[idx].value = val;
+}
+window.onStockSpecFieldInput = onStockSpecFieldInput;
+
+function onStockSpecLabelInput(idx, val) {
+    if (_stockSpecRows[idx]) _stockSpecRows[idx].label = val;
+}
+window.onStockSpecLabelInput = onStockSpecLabelInput;
+
+function moveStockSpecRow(idx, dir) {
+    syncDomToStockSpecRows();
+    const targetIdx = idx + dir;
+    if (targetIdx < 0 || targetIdx >= _stockSpecRows.length) return;
+    const item = _stockSpecRows.splice(idx, 1)[0];
+    _stockSpecRows.splice(targetIdx, 0, item);
+    renderUnifiedStockSpecEditor();
+}
+window.moveStockSpecRow = moveStockSpecRow;
+
+function removeStockSpecRow(idx) {
+    syncDomToStockSpecRows();
+    if (idx < 0 || idx >= _stockSpecRows.length) return;
+    _stockSpecRows.splice(idx, 1);
+    renderUnifiedStockSpecEditor();
+}
+window.removeStockSpecRow = removeStockSpecRow;
+
+function renderUnifiedStockSpecEditor() {
     const container = document.getElementById("stock-specs-dynamic-fields");
     if (!container) return;
-    const tmpl = (window.SPECS_TEMPLATES && window.SPECS_TEMPLATES[templateId]) ? window.SPECS_TEMPLATES[templateId] : (window.SPECS_TEMPLATES?.general || null);
-    if (!tmpl) {
-        container.innerHTML = "";
+
+    if (!_stockSpecRows || _stockSpecRows.length === 0) {
+        container.innerHTML = `
+            <div style="text-align:center; padding:0.75rem; background:#0f172a; border:1px dashed #334155; border-radius:6px; font-size:0.75rem; color:#94a3b8; margin-bottom:0.4rem;">
+                કોઈ સ્પેસિફિકેશન બોક્સ નથી. <b>+ Add Detail</b> અથવા <b>Auto-Fill</b> ક્લિક કરો.
+            </div>
+        `;
         return;
     }
 
-    const fields = tmpl.fields || [];
-    let html = "";
-    for (let i = 0; i < fields.length; i += 2) {
-        const f1 = fields[i];
-        const f2 = fields[i + 1];
-        html += `<div class="form-row-two" style="margin-bottom:0.5rem;">`;
-        if (f1) html += renderStockSpecFieldHtml(f1, values[f1.key] !== undefined ? values[f1.key] : "");
-        if (f2) html += renderStockSpecFieldHtml(f2, values[f2.key] !== undefined ? values[f2.key] : "");
-        html += `</div>`;
-    }
+    let html = `<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(235px, 1fr)); gap:0.55rem; margin-bottom:0.5rem;">`;
+    _stockSpecRows.forEach((row, idx) => {
+        const isFirst = idx === 0;
+        const isLast = idx === _stockSpecRows.length - 1;
+        const orderBadge = `<span style="display:inline-flex; align-items:center; justify-content:center; min-width:20px; height:18px; padding:0 4px; border-radius:4px; background:rgba(56,189,248,0.16); color:#38bdf8; font-size:0.66rem; font-weight:800;">#${idx + 1}</span>`;
+        const hint = (row.kind === 'std' && row.key) ? getStockSpecFieldHintHtml(row.key) : '';
+        const controls = `
+            <span style="display:inline-flex; align-items:center; gap:3px; flex-shrink:0;">
+                <button type="button" onclick="moveStockSpecRow(${idx}, -1)" ${isFirst ? 'disabled' : ''} title="ઉપર ખસેડો (Move Up)" style="background:#1e293b; color:${isFirst ? '#475569' : '#e2e8f0'}; border:1px solid #334155; border-radius:4px; width:21px; height:20px; font-size:0.65rem; cursor:${isFirst ? 'not-allowed' : 'pointer'}; display:inline-flex; align-items:center; justify-content:center; padding:0;">▲</button>
+                <button type="button" onclick="moveStockSpecRow(${idx}, 1)" ${isLast ? 'disabled' : ''} title="નીચે ખસેડો (Move Down)" style="background:#1e293b; color:${isLast ? '#475569' : '#e2e8f0'}; border:1px solid #334155; border-radius:4px; width:21px; height:20px; font-size:0.65rem; cursor:${isLast ? 'not-allowed' : 'pointer'}; display:inline-flex; align-items:center; justify-content:center; padding:0;">▼</button>
+                <button type="button" onclick="removeStockSpecRow(${idx})" title="આ વિગત હટાવો (Hide/Remove)" style="background:rgba(239,68,68,0.16); color:#f87171; border:1px solid rgba(239,68,68,0.4); border-radius:4px; width:21px; height:20px; font-size:0.72rem; font-weight:800; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; padding:0;">&times;</button>
+            </span>
+        `;
+
+        if (row.kind === 'std' && row.key) {
+            html += `
+                <div class="form-group" style="background:rgba(15,23,42,0.55); border:1px solid #334155; border-radius:6px; padding:0.45rem 0.55rem; margin:0;">
+                    <label style="font-weight:600; font-size:0.73rem; color:#cbd5e1; display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:0.3rem; flex-wrap:wrap;">
+                        <span style="display:inline-flex; align-items:center; gap:5px;">${orderBadge} <span>${escapeHtml(row.label)}</span></span>
+                        <span style="display:inline-flex; align-items:center; gap:5px;">${hint}${controls}</span>
+                    </label>
+                    <input type="text" data-spec-key="${escapeHtml(row.key)}" data-spec-idx="${idx}" id="stock-spec-${escapeHtml(row.key)}" value="${escapeHtml(String(row.value || ''))}" oninput="onStockSpecFieldInput(${idx}, this.value)" placeholder="${escapeHtml(row.placeholder || '')}" style="background:#1e293b; color:#fff; border:1px solid #334155; padding:0.38rem 0.5rem; border-radius:4px; width:100%; box-sizing:border-box; font-size:0.78rem;">
+                </div>
+            `;
+        } else {
+            html += `
+                <div class="form-group" style="background:rgba(15,23,42,0.55); border:1px solid rgba(56,189,248,0.4); border-radius:6px; padding:0.45rem 0.55rem; margin:0;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:0.3rem;">
+                        <span style="display:inline-flex; align-items:center; gap:5px; flex:1; min-width:0;">
+                            ${orderBadge}
+                            <input type="text" class="spec-row-label custom-spec-label" data-spec-idx="${idx}" value="${escapeHtml(String(row.label || ''))}" oninput="onStockSpecLabelInput(${idx}, this.value)" placeholder="વિગતનું નામ (દા.ત. Steel Grade)" style="flex:1; min-width:0; background:#0f172a; color:#38bdf8; border:1px solid #334155; padding:0.2rem 0.4rem; border-radius:4px; font-size:0.72rem; font-weight:700;">
+                        </span>
+                        ${controls}
+                    </div>
+                    <input type="text" class="spec-row-val custom-spec-val" data-spec-idx="${idx}" value="${escapeHtml(String(row.value || ''))}" oninput="onStockSpecFieldInput(${idx}, this.value)" placeholder="${escapeHtml(row.placeholder || 'Value / Detail (ખાલી રાખશો તો નહીં દેખાય)')}" style="background:#1e293b; color:#fff; border:1px solid #334155; padding:0.38rem 0.5rem; border-radius:4px; width:100%; box-sizing:border-box; font-size:0.78rem;">
+                </div>
+            `;
+        }
+    });
+    html += `</div>`;
     container.innerHTML = html;
+
+    // Reset dimension input listener flags since DOM was rebuilt
+    const mmEl = document.getElementById("stock-spec-dimensionsMm");
+    const inEl = document.getElementById("stock-spec-dimensionsInches");
+    if (mmEl) mmEl._hasDimListener = false;
+    if (inEl) inEl._hasDimListener = false;
     setupDimensionAutoConverter();
+}
+window.renderUnifiedStockSpecEditor = renderUnifiedStockSpecEditor;
+
+function renderStockSpecFields(templateId, values = {}, isFromSavedProduct = false) {
+    const tmpl = (typeof getEffectiveSpecTemplate === 'function')
+        ? getEffectiveSpecTemplate(templateId)
+        : ((window.SPECS_TEMPLATES && window.SPECS_TEMPLATES[templateId]) ? window.SPECS_TEMPLATES[templateId] : (window.SPECS_TEMPLATES?.general || null));
+    if (!tmpl) {
+        _stockSpecRows = [];
+        renderUnifiedStockSpecEditor();
+        return;
+    }
+
+    const vals = (values && typeof values === 'object') ? values : {};
+    const customList = Array.isArray(vals.customSpecs) ? vals.customSpecs : [];
+    const consumedCustomIdx = new Set();
+    const builtRows = [];
+
+    if (isFromSavedProduct && Array.isArray(vals.orderedFields) && vals.orderedFields.length > 0) {
+        vals.orderedFields.forEach(item => {
+            if (!item || !item.label) return;
+            if (item.kind === 'std' && item.key) {
+                const tmplMatch = (tmpl.fields || []).find(f => f && f.key === item.key);
+                const val = vals[item.key] !== undefined ? vals[item.key] : (item.value || '');
+                builtRows.push({
+                    rowId: _newSpecRowId(),
+                    kind: 'std',
+                    key: item.key,
+                    label: item.label || (tmplMatch ? tmplMatch.label : item.key),
+                    placeholder: (tmplMatch && tmplMatch.placeholder) ? tmplMatch.placeholder : '',
+                    defaultVal: (tmplMatch && tmplMatch.default) ? tmplMatch.default : '',
+                    value: val !== undefined && val !== null ? String(val) : ''
+                });
+            } else {
+                let val = item.value !== undefined ? String(item.value) : '';
+                const mIdx = customList.findIndex((cs, i) => !consumedCustomIdx.has(i) && cs && String(cs.label || '').trim().toLowerCase() === String(item.label || '').trim().toLowerCase());
+                if (mIdx >= 0) {
+                    consumedCustomIdx.add(mIdx);
+                    if (!val && customList[mIdx].value) val = String(customList[mIdx].value);
+                }
+                builtRows.push({
+                    rowId: _newSpecRowId(),
+                    kind: 'custom',
+                    key: '',
+                    label: String(item.label || ''),
+                    placeholder: 'Value / Detail',
+                    defaultVal: '',
+                    value: val
+                });
+            }
+        });
+    } else {
+        (tmpl.fields || []).forEach(f => {
+            if (!f) return;
+            if (f.kind === 'custom' || !f.key) {
+                const mIdx = customList.findIndex((cs, i) => !consumedCustomIdx.has(i) && cs && String(cs.label || '').trim().toLowerCase() === String(f.label || '').trim().toLowerCase());
+                let val = '';
+                if (mIdx >= 0) {
+                    consumedCustomIdx.add(mIdx);
+                    val = customList[mIdx].value !== undefined ? String(customList[mIdx].value) : '';
+                } else if (vals[f.label] !== undefined) {
+                    val = String(vals[f.label]);
+                }
+                builtRows.push({
+                    rowId: _newSpecRowId(),
+                    kind: 'custom',
+                    key: '',
+                    label: f.label || '',
+                    placeholder: f.placeholder || (f.default ? `e.g. ${f.default}` : 'Value / Detail'),
+                    defaultVal: f.default || '',
+                    value: val
+                });
+            } else {
+                const val = vals[f.key] !== undefined ? String(vals[f.key]) : '';
+                builtRows.push({
+                    rowId: _newSpecRowId(),
+                    kind: 'std',
+                    key: f.key,
+                    label: f.label,
+                    placeholder: f.placeholder || (f.default ? `e.g. ${f.default}` : ''),
+                    defaultVal: f.default || '',
+                    value: val
+                });
+            }
+        });
+    }
+
+    customList.forEach((cs, i) => {
+        if (!consumedCustomIdx.has(i) && cs && cs.label) {
+            builtRows.push({
+                rowId: _newSpecRowId(),
+                kind: 'custom',
+                key: '',
+                label: String(cs.label),
+                placeholder: 'Value / Detail',
+                defaultVal: '',
+                value: cs.value !== undefined ? String(cs.value) : ''
+            });
+        }
+    });
+
+    _stockSpecRows = builtRows;
+    renderUnifiedStockSpecEditor();
+    refreshSpecTemplateSelectOptions(tmpl.id || templateId);
 }
 window.renderStockSpecFields = renderStockSpecFields;
 
 function onStockSpecTemplateSelected(templateId) {
-    const currentValues = {};
-    const inputs = document.querySelectorAll("#stock-specs-dynamic-fields input[data-spec-key]");
-    inputs.forEach(inp => {
-        if (inp.dataset && inp.dataset.specKey) {
-            currentValues[inp.dataset.specKey] = inp.value;
+    syncDomToStockSpecRows();
+    const currentValues = { customSpecs: [] };
+    _stockSpecRows.forEach(r => {
+        if (r.kind === 'std' && r.key) {
+            currentValues[r.key] = r.value || '';
+        } else if (r.label) {
+            currentValues.customSpecs.push({ label: r.label, value: r.value || '' });
+            currentValues[r.label] = r.value || '';
         }
     });
-    renderStockSpecFields(templateId, currentValues);
+    renderStockSpecFields(templateId, currentValues, false);
 }
 window.onStockSpecTemplateSelected = onStockSpecTemplateSelected;
 
 function addStockCustomSpecRow(label = "", value = "") {
-    const list = document.getElementById("stock-custom-specs-list");
-    if (!list) return;
-    const rowId = "cspec-row-" + Date.now() + "-" + Math.floor(Math.random() * 1000);
-    const div = document.createElement("div");
-    div.id = rowId;
-    div.style.cssText = "display:flex; gap:6px; align-items:center;";
-    div.innerHTML = `
-        <input type="text" class="custom-spec-label" placeholder="Detail Name (e.g. Steel Grade)" value="${escapeHtml(String(label))}" style="flex:1; background:#1e293b; color:#38bdf8; border:1px solid #334155; padding:0.35rem 0.5rem; border-radius:4px; font-size:0.75rem; font-weight:600;">
-        <input type="text" class="custom-spec-val" placeholder="Value (e.g. AISI-304 Heavy)" value="${escapeHtml(String(value))}" style="flex:1.4; background:#1e293b; color:#fff; border:1px solid #334155; padding:0.35rem 0.5rem; border-radius:4px; font-size:0.75rem;">
-        <button type="button" onclick="document.getElementById('${rowId}').remove()" style="background:#ef4444; color:#fff; border:none; border-radius:4px; padding:0.35rem 0.6rem; cursor:pointer; font-size:0.75rem;" title="Remove Detail">&times;</button>
-    `;
-    list.appendChild(div);
+    syncDomToStockSpecRows();
+    _stockSpecRows.push({
+        rowId: _newSpecRowId(),
+        kind: 'custom',
+        key: '',
+        label: String(label || ''),
+        placeholder: 'Value / Detail (દા.ત. AISI-304 Heavy)',
+        defaultVal: '',
+        value: String(value || '')
+    });
+    renderUnifiedStockSpecEditor();
+    const container = document.getElementById("stock-specs-dynamic-fields");
+    if (container) {
+        const labels = container.querySelectorAll(".spec-row-label");
+        if (labels.length > 0 && !label) labels[labels.length - 1].focus();
+    }
 }
 window.addStockCustomSpecRow = addStockCustomSpecRow;
 
-function getStockCustomSpecs() {
-    const list = document.getElementById("stock-custom-specs-list");
-    if (!list) return [];
-    const rows = list.querySelectorAll("div[id^='cspec-row-']");
-    const result = [];
-    rows.forEach(r => {
-        const lblInp = r.querySelector(".custom-spec-label");
-        const valInp = r.querySelector(".custom-spec-val");
-        const lbl = lblInp ? lblInp.value.trim() : "";
-        const val = valInp ? valInp.value.trim() : "";
-        if (lbl && val) {
-            result.push({ label: lbl, value: val });
+function getCollectedUnifiedSpecs() {
+    syncDomToStockSpecRows();
+    const stdValues = {};
+    const customSpecs = [];
+    const orderedFields = [];
+    _stockSpecRows.forEach((r, idx) => {
+        const lbl = String(r.label || '').trim();
+        const val = String(r.value || '').trim();
+        if (r.kind === 'std' && r.key) {
+            stdValues[r.key] = val;
+            if (lbl) {
+                orderedFields.push({ kind: 'std', key: r.key, label: lbl, value: val, order: idx + 1 });
+            }
+        } else if (lbl) {
+            if (val) {
+                customSpecs.push({ label: lbl, value: val });
+            }
+            orderedFields.push({ kind: 'custom', key: '', label: lbl, value: val, order: idx + 1 });
         }
     });
-    return result;
+    return { stdValues, customSpecs, orderedFields };
+}
+window.getCollectedUnifiedSpecs = getCollectedUnifiedSpecs;
+
+function getStockCustomSpecs() {
+    return getCollectedUnifiedSpecs().customSpecs;
 }
 window.getStockCustomSpecs = getStockCustomSpecs;
 
 function autoFillStockSpecsFromCategory() {
+    syncDomToStockSpecRows();
     const cat = document.getElementById("stock-category") ? document.getElementById("stock-category").value : "";
     const subcat = document.getElementById("stock-subcategory") ? document.getElementById("stock-subcategory").value : "";
     const model = document.getElementById("stock-model") ? document.getElementById("stock-model").value : "";
@@ -2184,22 +2416,31 @@ function autoFillStockSpecsFromCategory() {
     const templateId = (sel && sel.value) ? sel.value : detected;
     if (sel) sel.value = templateId;
 
-    const tmpl = (window.SPECS_TEMPLATES && window.SPECS_TEMPLATES[templateId]) ? window.SPECS_TEMPLATES[templateId] : null;
+    const tmpl = (typeof getEffectiveSpecTemplate === 'function')
+        ? getEffectiveSpecTemplate(templateId)
+        : ((window.SPECS_TEMPLATES && window.SPECS_TEMPLATES[templateId]) ? window.SPECS_TEMPLATES[templateId] : null);
     if (!tmpl) return;
 
-    const defaultValues = {};
-    tmpl.fields.forEach(f => {
-        let val = f.default || "";
-        if (f.key === 'colorFinish' && colour) {
-            val = `${colour} (UltraClean Gloss)`;
+    if (_stockSpecRows.length === 0) {
+        renderStockSpecFields(templateId, {}, false);
+    }
+
+    _stockSpecRows.forEach(r => {
+        const matchTmpl = (tmpl.fields || []).find(f =>
+            (r.key && f.key === r.key) ||
+            (!r.key && f.label && f.label.trim().toLowerCase() === (r.label || '').trim().toLowerCase())
+        );
+        let fillVal = (matchTmpl && matchTmpl.default !== undefined) ? matchTmpl.default : (r.defaultVal || "");
+        if (r.key === 'colorFinish' && colour && (!tmpl.isCustomized || !fillVal)) {
+            fillVal = `${colour} (UltraClean Gloss)`;
         }
-        defaultValues[f.key] = val;
+        r.value = fillVal;
     });
 
-    renderStockSpecFields(templateId, defaultValues);
+    renderUnifiedStockSpecEditor();
 
     const mrpEl = document.getElementById("stock-spec-mrp");
-    if (mrpEl) {
+    if (mrpEl && !mrpEl.value) {
         mrpEl.value = price ? Math.round(price * 1.55) : (templateId === 'sink' ? 5500 : (templateId === 'basin' ? 3800 : 10400));
     }
 
@@ -2209,6 +2450,73 @@ function autoFillStockSpecsFromCategory() {
     }
 }
 window.autoFillStockSpecsFromCategory = autoFillStockSpecsFromCategory;
+
+function saveCurrentSpecTemplate() {
+    syncDomToStockSpecRows();
+    const sel = document.getElementById("stock-spec-template-select");
+    const templateId = (sel && sel.value) ? sel.value : 'general';
+    const baseTmpl = (window.SPECS_TEMPLATES && window.SPECS_TEMPLATES[templateId])
+        ? window.SPECS_TEMPLATES[templateId]
+        : (window.SPECS_TEMPLATES?.general || { id: templateId, label: templateId, defaultFeatures: [] });
+
+    const featRaw = document.getElementById("stock-spec-features") ? document.getElementById("stock-spec-features").value.trim() : "";
+    const existingEffective = (typeof getEffectiveSpecTemplate === 'function') ? getEffectiveSpecTemplate(templateId) : baseTmpl;
+    const savedFeatures = featRaw
+        ? featRaw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean)
+        : (existingEffective.defaultFeatures || []);
+
+    const cleanedFields = _stockSpecRows
+        .filter(r => String(r.label || '').trim() !== '')
+        .map(r => {
+            const valTrim = String(r.value || '').trim();
+            return {
+                kind: r.kind === 'std' && r.key ? 'std' : 'custom',
+                key: r.key || '',
+                label: String(r.label || '').trim(),
+                placeholder: r.placeholder || (valTrim ? `e.g. ${valTrim}` : ''),
+                default: valTrim !== '' ? valTrim : (r.defaultVal || '')
+            };
+        });
+
+    if (!state.specTemplates || typeof state.specTemplates !== 'object') {
+        state.specTemplates = {};
+    }
+    state.specTemplates[templateId] = {
+        id: templateId,
+        label: baseTmpl.label || templateId,
+        updatedAt: Date.now(),
+        fields: cleanedFields,
+        defaultFeatures: savedFeatures
+    };
+
+    if (typeof saveState === 'function') saveState(['specTemplates']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['specTemplates']);
+    refreshSpecTemplateSelectOptions(templateId);
+
+    if (typeof showCloudSyncToast === 'function') {
+        showCloudSyncToast(`<i class="fa-solid fa-check-circle"></i> "${baseTmpl.label || templateId}" Template, ક્રમ અને ડિફૉલ્ટ વિગતો સેવ થઈ ગઈ!`, 'success');
+    } else {
+        alert(`"${baseTmpl.label || templateId}" Template & Order saved cleanly!`);
+    }
+}
+window.saveCurrentSpecTemplate = saveCurrentSpecTemplate;
+
+function resetCurrentSpecTemplate() {
+    const sel = document.getElementById("stock-spec-template-select");
+    const templateId = (sel && sel.value) ? sel.value : 'general';
+    const baseTmpl = (window.SPECS_TEMPLATES && window.SPECS_TEMPLATES[templateId]) ? window.SPECS_TEMPLATES[templateId] : null;
+    if (!baseTmpl) return;
+    if (!confirm(`"${baseTmpl.label}" નું ફેક્ટરી ડિફૉલ્ટ ફોર્મેટ પાછું લાવવું છે?`)) return;
+
+    if (state.specTemplates && state.specTemplates[templateId]) {
+        delete state.specTemplates[templateId];
+        if (typeof saveState === 'function') saveState(['specTemplates']);
+        if (typeof syncToCloud === 'function') syncToCloud(true, ['specTemplates']);
+    }
+    renderStockSpecFields(templateId, {}, false);
+    refreshSpecTemplateSelectOptions(templateId);
+}
+window.resetCurrentSpecTemplate = resetCurrentSpecTemplate;
 
 async function handleStockCadSelected(input) {
     if (!input.files || input.files.length === 0) return;

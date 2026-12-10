@@ -3360,7 +3360,10 @@ function openProductSpecsModal(prodId) {
     const titleEl = document.getElementById('specs-modal-title');
     const subTitleEl = document.getElementById('specs-modal-subtitle');
     if (titleEl) titleEl.textContent = p.model || 'Product Specifications';
-    if (subTitleEl) subTitleEl.textContent = `${p.category || 'Rabbit World'}${p.subcategory ? ' • ' + p.subcategory : ''} • ${specs.ceramicVitrification || 'Architecture'}`;
+    if (subTitleEl) {
+        const subParts = [p.category || 'Rabbit World', p.subcategory || p.subCategory || '', (specs.ceramicVitrification && String(specs.ceramicVitrification).trim()) ? specs.ceramicVitrification.trim() : ''].filter(Boolean);
+        subTitleEl.textContent = subParts.join(' • ');
+    }
 
     // Visual Showcase
     const imgList = (p.imagesBase64 && p.imagesBase64.length > 0) ? p.imagesBase64 : (p.imageBase64 ? [p.imageBase64] : []);
@@ -3398,66 +3401,28 @@ function openProductSpecsModal(prodId) {
     // Reset View to Ceramic
     switchSpecsView('ceramic');
 
-    // Specifications Table Rows (Option 1 Template + Option 2 Auto-Hide Blanks + Option 3 Custom Specs)
+    // Specifications Table Rows (Strict Blank Hiding + Unified Ordered Fields)
     const tableEl = document.getElementById('specs-table-rows');
     if (tableEl) {
-        const templateId = specs.template || (typeof detectSpecsTemplate === 'function' ? detectSpecsTemplate(p.category, p.subcategory || p.subCategory, p.model) : 'toilet');
-        const tmpl = (window.SPECS_TEMPLATES && window.SPECS_TEMPLATES[templateId]) ? window.SPECS_TEMPLATES[templateId] : null;
+        const rows = (typeof getOrderedProductSpecRows === 'function')
+            ? getOrderedProductSpecRows(p, specs)
+            : [];
 
-        const rows = [];
-
-        // 1. Template-defined fields (Auto-Hide blank or N/A fields)
-        if (tmpl && Array.isArray(tmpl.fields)) {
-            tmpl.fields.forEach(f => {
-                const val = specs[f.key];
-                if (val && typeof val === 'string' && val.trim() !== '' && val.trim().toLowerCase() !== 'n/a' && val.trim().toLowerCase() !== 'standard') {
-                    rows.push({ label: f.label, value: val.trim() });
-                }
-            });
+        if (rows.length === 0 && typeof getOrderedProductSpecRows !== 'function') {
+            if (Array.isArray(specs.customSpecs)) {
+                specs.customSpecs.forEach(cs => {
+                    if (cs && cs.label && cs.value && String(cs.value).trim() !== '') {
+                        rows.push({ label: String(cs.label).trim(), value: String(cs.value).trim() });
+                    }
+                });
+            }
         }
 
-        // Fallback if no template fields matched
-        if (rows.length === 0) {
-            const standardKeys = [
-                { key: 'dimensionsMm', label: 'Dimensions (Millimeters)' },
-                { key: 'dimensionsInches', label: 'Dimensions (Inches)' },
-                { key: 'materialGrade', label: 'Material & Grade' },
-                { key: 'bowlType', label: 'Bowl Configuration' },
-                { key: 'thickness', label: 'Thickness / Gauge' },
-                { key: 'soundDeadening', label: 'Sound Dampening' },
-                { key: 'mountingType', label: 'Mounting / Vessel Type' },
-                { key: 'overflowType', label: 'Overflow & Waste Specification' },
-                { key: 'flushingSystem', label: 'Flushing System' },
-                { key: 'installation', label: 'Installation / Mounting' },
-                { key: 'seatCover', label: 'Seat Cover Specification' },
-                { key: 'ceramicVitrification', label: 'Ceramic Vitrification' },
-                { key: 'bodyMaterial', label: 'Body Material' },
-                { key: 'cartridge', label: 'Cartridge Specification' },
-                { key: 'flowType', label: 'Flow & Aerator Type' },
-                { key: 'colorFinish', label: 'Color & Finish' },
-                { key: 'warranty', label: 'Warranty Coverage' }
-            ];
-            standardKeys.forEach(item => {
-                const val = specs[item.key];
-                if (val && typeof val === 'string' && val.trim() !== '' && val.trim().toLowerCase() !== 'n/a' && val.trim().toLowerCase() !== 'standard') {
-                    rows.push({ label: item.label, value: val.trim() });
-                }
-            });
-        }
-
-        // 2. Custom Specifications (Option 3)
         const modalVars = (typeof getProductVariantsList === 'function') ? getProductVariantsList(p) : [];
         if (modalVars.length > 0) {
             rows.unshift({
                 label: p.variantLabel || 'Available Options',
                 value: modalVars.map(v => v.name).join(' • ')
-            });
-        }
-        if (Array.isArray(specs.customSpecs)) {
-            specs.customSpecs.forEach(cs => {
-                if (cs && cs.label && cs.value && String(cs.value).trim() !== '') {
-                    rows.push({ label: String(cs.label).trim(), value: String(cs.value).trim() });
-                }
             });
         }
 
@@ -3481,10 +3446,13 @@ function openProductSpecsModal(prodId) {
         tableEl.innerHTML = tableHtml || `<tr><td colspan="2" style="padding:0.75rem; text-align:center; color:#64748b; font-size:0.8rem;">Standard Rabbit Engineered Quality</td></tr>`;
     }
 
-    // Features Badges
+    // Features Badges (Hide completely when empty)
     const featEl = document.getElementById('specs-features-grid');
     if (featEl) {
-        const feats = Array.isArray(specs.keyFeatures) ? specs.keyFeatures : [];
+        const feats = Array.isArray(specs.keyFeatures) ? specs.keyFeatures.filter(f => f && String(f).trim()) : [];
+        if (featEl.parentElement) {
+            featEl.parentElement.style.display = feats.length > 0 ? '' : 'none';
+        }
         featEl.innerHTML = feats.map(f => `
             <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 0.48rem 0.75rem; font-size: 0.75rem; color: #0e254f; display: flex; align-items: center; gap: 8px; font-weight: 600;">
                 <span style="color: #10b981; font-weight: 900; font-size: 0.88rem;">✓</span>
