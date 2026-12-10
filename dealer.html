@@ -577,15 +577,19 @@
         }
 
         @media (max-width: 768px) {
-            .kowf-hero-slider-wrap { height: 240px !important; max-height: 38vh !important; }
+            .kowf-hero-slider-wrap {
+                height: clamp(460px, 74vh, 680px) !important;
+                height: clamp(460px, 74svh, 680px) !important;
+                max-height: 82vh !important;
+            }
             .kowf-slide {
-                padding: 1.25rem 1.5rem !important;
+                padding: 1.5rem 1.35rem 3.75rem 1.35rem !important;
                 align-items: flex-end !important;
                 background-size: cover !important;
                 background-position: center center !important;
             }
             .kowf-slide::before {
-                background: linear-gradient(180deg, rgba(14,37,79,0.3) 0%, rgba(14,37,79,0.85) 60%, rgba(14,37,79,0.95) 100%) !important;
+                background: linear-gradient(180deg, rgba(14,37,79,0.22) 0%, rgba(14,37,79,0.78) 62%, rgba(14,37,79,0.94) 100%) !important;
             }
             .kowf-slide.has-image::before {
                 display: none !important;
@@ -594,16 +598,19 @@
                 content: none !important;
             }
             .kowf-slide-title {
-                font-size: 1.6rem !important;
-                margin-bottom: 0.5rem !important;
+                font-size: 1.78rem !important;
+                margin-bottom: 0.65rem !important;
             }
             .kowf-slide-subtitle {
-                font-size: 0.85rem !important;
-                margin-bottom: 1rem !important;
+                font-size: 0.92rem !important;
+                margin-bottom: 1.25rem !important;
             }
             .kowf-slide-btn {
-                padding: 0.6rem 1.25rem !important;
-                font-size: 0.8rem !important;
+                padding: 0.78rem 1.75rem !important;
+                font-size: 0.85rem !important;
+            }
+            .kowf-slider-dots {
+                bottom: 1.15rem !important;
             }
             .kowf-slider-arrow {
                 width: 36px !important;
@@ -838,10 +845,14 @@
                 line-height: 1;
             }
             .kowf-brand-logo-img { display: none !important; }
-            .kowf-hero-slider-wrap { height: 240px !important; max-height: 38vh !important; }
+            .kowf-hero-slider-wrap {
+                height: clamp(460px, 74vh, 680px) !important;
+                height: clamp(460px, 74svh, 680px) !important;
+                max-height: 82vh !important;
+            }
             .kowf-slide {
-                padding: 0.75rem 1rem 2.2rem 1rem !important; align-items: flex-end !important; justify-content: flex-start !important;
-                background-position: center top !important;
+                padding: 1.5rem 1.2rem 3.75rem 1.2rem !important; align-items: flex-end !important; justify-content: flex-start !important;
+                background-position: center center !important;
                 background-size: cover !important;
             }
             .kowf-slide::before {
@@ -861,21 +872,25 @@
             }
             .kowf-slide-tag {
                 justify-content: center !important;
-                font-size: 0.72rem !important;
+                font-size: 0.8rem !important;
+                margin-bottom: 0.55rem !important;
             }
             .kowf-slide-title {
-                font-size: 1.4rem !important;
-                margin-bottom: 0.5rem !important;
-                line-height: 1.25 !important;
+                font-size: 1.78rem !important;
+                margin-bottom: 0.65rem !important;
+                line-height: 1.2 !important;
             }
             .kowf-slide-subtitle {
-                font-size: 0.8rem !important;
-                margin-bottom: 1rem !important;
-                line-height: 1.4 !important;
+                font-size: 0.92rem !important;
+                margin-bottom: 1.35rem !important;
+                line-height: 1.45 !important;
             }
             .kowf-slide-btn {
-                padding: 0.65rem 1.5rem !important;
-                font-size: 0.8rem !important;
+                padding: 0.78rem 1.75rem !important;
+                font-size: 0.85rem !important;
+            }
+            .kowf-slider-dots {
+                bottom: 1.15rem !important;
             }
             .kowf-slider-arrow {
                 display: none !important;
