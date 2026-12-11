@@ -7201,6 +7201,9 @@ function initSettingsTab() {
     if(state.settings.firebaseConfigJSON) {
         document.getElementById("setting-firebase-json").value = state.settings.firebaseConfigJSON;
     }
+    if (typeof refreshBackupUIStatus === 'function') {
+        refreshBackupUIStatus();
+    }
 }
 
 function saveOrderModeSetting(isChecked) {
@@ -7236,40 +7239,320 @@ function renderAdminOTPList() {
     });
 }
 
-function exportDataJSON() {
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(state, null, 2));
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute("href", dataStr);
-    downloadAnchor.setAttribute("download", `BMS_FULL_BACKUP_${Date.now()}.json`);
-    document.body.appendChild(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
+function _triggerBlobDownload(jsonStr, filename) {
+    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 5000);
 }
+
+async function exportDataJSON() {
+    const now = new Date();
+    const dateStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+    const payload = (typeof buildBackupPayloadObject === 'function')
+        ? buildBackupPayloadObject(state, 'manual_download')
+        : { backupMeta: { exportedAt: now.toISOString(), version: '5.1.6' }, state };
+
+    // Also include short catalog links when Firebase is reachable (1.5s cap)
+    try {
+        if (window.firebaseDB && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+            const linksSnap = await Promise.race([
+                window.firebaseDB.ref('bms_catalog_links').once('value'),
+                new Promise(res => setTimeout(() => res(null), 1500))
+            ]);
+            if (linksSnap && typeof linksSnap.val === 'function' && linksSnap.val()) {
+                payload.catalogLinks = linksSnap.val();
+            }
+        }
+    } catch (e) {}
+
+    try {
+        _triggerBlobDownload(JSON.stringify(payload, null, 2), `RABBIT_FULL_BACKUP_${dateStamp}.json`);
+        if (typeof saveLocalRollingSnapshot === 'function') saveLocalRollingSnapshot('manual_download', true);
+        if (typeof showCloudSyncToast === 'function') {
+            showCloudSyncToast('<i class="fa-solid fa-download"></i> Full Backup JSON ડાઉનલોડ થઈ ગયું!', 'success');
+        }
+    } catch (err) {
+        alert("Backup download error: " + (err && err.message ? err.message : err));
+    }
+}
+window.exportDataJSON = exportDataJSON;
+
+async function refreshBackupUIStatus() {
+    const badge = document.getElementById("auto-backup-folder-badge");
+    const info = document.getElementById("auto-backup-folder-info");
+    const saveNowBtn = document.getElementById("btn-backup-folder-now");
+    const reauthBtn = document.getElementById("btn-reauth-backup-folder");
+    const snapsListEl = document.getElementById("local-snapshots-list");
+
+    if (badge && info) {
+        if (typeof window.showDirectoryPicker !== 'function') {
+            badge.textContent = "Browser Auto-Snapshot Active";
+            badge.style.background = "#e0f2fe";
+            badge.style.color = "#0369a1";
+            info.innerHTML = "આ બ્રાઉઝર/ફોનમાં સીધો ફોલ્ડર એક્સેસ ઉપલબ્ધ નથી — પરંતુ <b>બ્રાઉઝર ઓટો-સ્નેપશોટ</b> અને <b>Download JSON Backup</b> સંપૂર્ણ ચાલુ છે. (PC પર Chrome / Edge માં Folder Backup ચાલશે.)";
+            if (saveNowBtn) saveNowBtn.style.display = "none";
+            if (reauthBtn) reauthBtn.style.display = "none";
+        } else {
+            const dirHandle = (typeof getSavedBackupDirHandle === 'function') ? await getSavedBackupDirHandle() : null;
+            if (!dirHandle) {
+                badge.textContent = "Not Connected";
+                badge.style.background = "#e2e8f0";
+                badge.style.color = "#475569";
+                info.innerHTML = "એકવાર કોમ્પ્યુટર ફોલ્ડર પસંદ કરો — પછી દરેક ફેરફાર સાથે <b>RABBIT_LATEST_BACKUP.json</b> અને રોજની તારીખ વાળી ફાઇલ આપોઆપ સેવ થશે.";
+                if (saveNowBtn) saveNowBtn.style.display = "none";
+                if (reauthBtn) reauthBtn.style.display = "none";
+            } else {
+                const perm = (typeof verifyBackupFolderPermission === 'function') ? await verifyBackupFolderPermission(dirHandle, false) : 'prompt';
+                let lastTsText = '';
+                try {
+                    const lastTs = parseInt(localStorage.getItem('bms_last_folder_backup_ts') || '0', 10);
+                    if (lastTs > 0) lastTsText = ` | છેલ્લું સેવ: ${new Date(lastTs).toLocaleTimeString('en-IN')}`;
+                } catch (e) {}
+                if (perm === 'granted') {
+                    badge.textContent = `Active: ${dirHandle.name}`;
+                    badge.style.background = "#dcfce7";
+                    badge.style.color = "#15803d";
+                    info.innerHTML = `<b style="color:#15803d;"><i class="fa-solid fa-circle-check"></i> ફોલ્ડર "${escHtmlAttr(dirHandle.name)}" માં ઓટો-બેકઅપ ચાલુ છે</b>${lastTsText}`;
+                    if (saveNowBtn) saveNowBtn.style.display = "inline-flex";
+                    if (reauthBtn) reauthBtn.style.display = "none";
+                } else {
+                    badge.textContent = `Paused: ${dirHandle.name}`;
+                    badge.style.background = "#fef3c7";
+                    badge.style.color = "#92400e";
+                    info.innerHTML = `બ્રાઉઝર રીસ્ટાર્ટ થવાથી <b>"${escHtmlAttr(dirHandle.name)}"</b> ની પરમિશન રી-એક્ટિવેટ કરવા <b>Re-Enable Folder</b> દબાવો.`;
+                    if (saveNowBtn) saveNowBtn.style.display = "none";
+                    if (reauthBtn) reauthBtn.style.display = "inline-flex";
+                }
+            }
+        }
+    }
+
+    if (snapsListEl && typeof listLocalSnapshots === 'function') {
+        const snaps = await listLocalSnapshots();
+        if (!snaps || snaps.length === 0) {
+            snapsListEl.innerHTML = `<span style="font-style:italic; color:#94a3b8;">હજી કોઈ સ્થાનિક સ્નેપશોટ સેવ થયો નથી. (+ Snapshot દબાવી સેવ કરો)</span>`;
+        } else {
+            snapsListEl.innerHTML = snaps.map(s => {
+                const dt = new Date(s.ts);
+                const timeStr = `${dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })} ${dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
+                return `
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:#fff; border:1px solid #e2e8f0; border-radius:6px; padding:0.35rem 0.55rem; flex-wrap:wrap;">
+                        <div>
+                            <strong style="color:#0e254f;">${timeStr}</strong>
+                            <span style="color:#64748b; margin-left:4px;">(${s.productCount} Prods • ${s.merchantCount} Parties • ${s.orderCount} Orders)</span>
+                        </div>
+                        <div style="display:flex; gap:4px;">
+                            <button type="button" class="btn btn-outline" onclick="downloadLocalSnapshotById('${escHtmlAttr(s.id)}')" style="padding:2px 7px; font-size:0.7rem; font-weight:700;" title="Download this snapshot"><i class="fa-solid fa-download"></i></button>
+                            <button type="button" class="btn btn-danger" onclick="restoreLocalSnapshotById('${escHtmlAttr(s.id)}')" style="padding:2px 7px; font-size:0.7rem; font-weight:700;" title="Restore this snapshot">Restore</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+    }
+}
+window.refreshBackupUIStatus = refreshBackupUIStatus;
+
+async function selectAutoBackupFolder() {
+    if (typeof window.showDirectoryPicker !== 'function') {
+        alert("Auto-Backup Folder સુવિધા કોમ્પ્યુટરમાં Google Chrome અથવા Microsoft Edge બ્રાઉઝરમાં જ ચાલે છે. અન્ય ડિવાઇસમાં 'Download Full JSON Backup' અને '+ Snapshot' વાપરી શકો છો.");
+        return;
+    }
+    try {
+        const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+        if (!dirHandle) return;
+        await setSavedBackupDirHandle(dirHandle);
+        const res = await writeStateBackupToFolder(dirHandle, state, true, 'folder_selected');
+        await refreshBackupUIStatus();
+        if (res && res.ok) {
+            alert(`સફળ! હવે "${dirHandle.name}" ફોલ્ડરમાં ઓટોમેટિક RABBIT_LATEST_BACKUP.json અને રોજની બેકઅપ ફાઇલો સેવ થતી રહેશે.`);
+        }
+    } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        alert("ફોલ્ડર પસંદ કરવામાં ભૂલ: " + (err && err.message ? err.message : err));
+    }
+}
+window.selectAutoBackupFolder = selectAutoBackupFolder;
+
+async function reauthorizeAutoBackupFolder() {
+    const dirHandle = (typeof getSavedBackupDirHandle === 'function') ? await getSavedBackupDirHandle() : null;
+    if (!dirHandle) {
+        await selectAutoBackupFolder();
+        return;
+    }
+    const perm = await verifyBackupFolderPermission(dirHandle, true);
+    if (perm === 'granted') {
+        await writeStateBackupToFolder(dirHandle, state, true, 'reauthorized');
+        if (typeof showCloudSyncToast === 'function') showCloudSyncToast('<i class="fa-solid fa-check-circle"></i> Folder Auto-Backup ફરી ચાલુ થઈ ગયું!', 'success');
+    } else {
+        alert("ફોલ્ડર પરમિશન મળી નથી. ફરી 'Select Backup Folder' પર ક્લિક કરો.");
+    }
+    await refreshBackupUIStatus();
+}
+window.reauthorizeAutoBackupFolder = reauthorizeAutoBackupFolder;
+
+async function runManualFolderBackup() {
+    const dirHandle = (typeof getSavedBackupDirHandle === 'function') ? await getSavedBackupDirHandle() : null;
+    if (!dirHandle) {
+        await selectAutoBackupFolder();
+        return;
+    }
+    const perm = await verifyBackupFolderPermission(dirHandle, true);
+    if (perm !== 'granted') {
+        alert("ફોલ્ડર પરમિશન નથી મળી.");
+        await refreshBackupUIStatus();
+        return;
+    }
+    const res = await writeStateBackupToFolder(dirHandle, state, true, 'manual_folder_save');
+    await refreshBackupUIStatus();
+    if (res && res.ok) {
+        if (typeof showCloudSyncToast === 'function') {
+            showCloudSyncToast(`<i class="fa-solid fa-floppy-disk"></i> "${dirHandle.name}" માં બેકઅપ સેવ થઈ ગયું!`, 'success');
+        }
+    }
+}
+window.runManualFolderBackup = runManualFolderBackup;
+
+async function takeManualLocalSnapshot() {
+    if (typeof saveLocalRollingSnapshot !== 'function') return;
+    const ok = await saveLocalRollingSnapshot('manual', true);
+    await refreshBackupUIStatus();
+    if (ok && typeof showCloudSyncToast === 'function') {
+        showCloudSyncToast('<i class="fa-solid fa-camera"></i> બ્રાઉઝર ઓફલાઇન સ્નેપશોટ સેવ થઈ ગયો!', 'success');
+    }
+}
+window.takeManualLocalSnapshot = takeManualLocalSnapshot;
+
+async function downloadLocalSnapshotById(snapId) {
+    if (typeof getLocalSnapshotById !== 'function') return;
+    const snap = await getLocalSnapshotById(snapId);
+    if (!snap || !snap.state) {
+        alert("Snapshot not found.");
+        return;
+    }
+    const payload = buildBackupPayloadObject(snap.state, `snapshot_${snapId}`);
+    _triggerBlobDownload(JSON.stringify(payload, null, 2), `RABBIT_SNAPSHOT_${snapId}.json`);
+}
+window.downloadLocalSnapshotById = downloadLocalSnapshotById;
+
+async function restoreFullBackupState(importedRaw) {
+    if (!importedRaw || typeof importedRaw !== 'object') {
+        alert("Invalid backup file.");
+        return false;
+    }
+    const candidate = (importedRaw.state && typeof importedRaw.state === 'object')
+        ? importedRaw.state
+        : (importedRaw.bms_state && typeof importedRaw.bms_state === 'object' ? importedRaw.bms_state : importedRaw);
+
+    const catalogLinks = importedRaw.catalogLinks || importedRaw.bms_catalog_links || null;
+
+    if (!candidate || (!Array.isArray(candidate.products) && !Array.isArray(candidate.merchants))) {
+        alert("અમાન્ય બેકઅપ ફાઇલ! આમાં products/merchants ડેટા મળ્યો નથી.");
+        return false;
+    }
+
+    const pCnt = Array.isArray(candidate.products) ? candidate.products.length : Object.keys(candidate.products || {}).length;
+    const mCnt = Array.isArray(candidate.merchants) ? candidate.merchants.length : Object.keys(candidate.merchants || {}).length;
+    const oCnt = Array.isArray(candidate.orders) ? candidate.orders.length : Object.keys(candidate.orders || {}).length;
+    const lCnt = Array.isArray(candidate.ledger) ? candidate.ledger.length : Object.keys(candidate.ledger || {}).length;
+
+    if (!confirm(`આ બેકઅપ ફાઇલ ફરીથી સ્થાપિત કરવી છે?\n\n• Products: ${pCnt}\n• Parties: ${mCnt}\n• Orders: ${oCnt}\n• Ledger Entries: ${lCnt}\n\n(નોંધ: જો ઇન્ટરનેટ ચાલુ હશે તો બધો જ ડેટા Cloud પર પણ અપલોડ થઈ જશે.)`)) {
+        return false;
+    }
+
+    const btn = document.getElementById("btn-restore-backup");
+    const origHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Restoring Full Data...';
+    }
+
+    try {
+        if (typeof normalizeLoadedState === 'function') normalizeLoadedState(candidate);
+        state = candidate;
+        window.state = state;
+        await saveStateToIDB(state, true);
+        if (typeof invalidatePerformanceCache === 'function') invalidatePerformanceCache();
+
+        if (window.firebaseDB && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+            if (btn) btn.innerHTML = '<i class="fa-solid fa-cloud-arrow-up fa-spin"></i> Cloud પર અપલોડ થાય છે...';
+            const cleanCloud = JSON.parse(JSON.stringify(state));
+            // Store products keyed by product ID for atomic path consistency
+            if (Array.isArray(cleanCloud.products)) {
+                const prodMap = {};
+                cleanCloud.products.forEach(p => {
+                    if (p && p.id) prodMap[p.id] = p;
+                });
+                cleanCloud.products = prodMap;
+            }
+            await window.firebaseDB.ref('bms_state').set(cleanCloud);
+            if (catalogLinks && typeof catalogLinks === 'object') {
+                await window.firebaseDB.ref('bms_catalog_links').set(JSON.parse(JSON.stringify(catalogLinks))).catch(() => {});
+            }
+            alert("પૂરેપૂરું બેકઅપ લોકલ અને લાઇવ Cloud બંને પર સફળતાપૂર્વક પાછું આવી ગયું છે! પોર્ટલ રિફ્રેશ થશે.");
+        } else {
+            saveState();
+            alert("બેકઅપ લોકલ (Offline) માં સફળતાપૂર્વક રિસ્ટોર થઈ ગયું છે! પોર્ટલ રિફ્રેશ થશે.");
+        }
+        location.reload();
+        return true;
+    } catch (err) {
+        console.error("Full restore error:", err);
+        alert("Restore દરમિયાન ભૂલ: " + (err && err.message ? err.message : err));
+        return false;
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = origHtml;
+        }
+    }
+}
+window.restoreFullBackupState = restoreFullBackupState;
+
+async function restoreLocalSnapshotById(snapId) {
+    if (typeof getLocalSnapshotById !== 'function') return;
+    const snap = await getLocalSnapshotById(snapId);
+    if (!snap || !snap.state) {
+        alert("Snapshot not found.");
+        return;
+    }
+    await restoreFullBackupState({ state: snap.state });
+}
+window.restoreLocalSnapshotById = restoreLocalSnapshotById;
 
 function importDataJSON() {
     const fileInput = document.getElementById("import-json-file");
-    if (!fileInput.files || !fileInput.files[0]) {
-        alert("Please select a JSON backup file to import.");
+    if (!fileInput || !fileInput.files || !fileInput.files[0]) {
+        alert("કૃપા કરીને પહેલા .json બેકઅપ ફાઇલ પસંદ કરો.");
         return;
     }
 
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
         try {
             const imported = JSON.parse(e.target.result);
-            if (imported.products && imported.merchants) {
-                state = imported;
-                saveState();
-                alert("Backup restored successfully! Portal will now refresh.");
-                location.reload();
-            } else {
-                alert("Invalid backup file format.");
-            }
+            await restoreFullBackupState(imported);
         } catch (err) {
-            alert("Error parsing JSON backup file.");
+            alert("Error parsing JSON backup file: " + (err && err.message ? err.message : err));
         }
     };
     reader.readAsText(fileInput.files[0]);
+}
+window.importDataJSON = importDataJSON;
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('bms_backup_status', () => {
+        const settingsTab = document.getElementById('settings-tab');
+        if (settingsTab && settingsTab.classList.contains('active')) {
+            refreshBackupUIStatus();
+        }
+    });
 }
 
 // ---- UTILITIES ----

@@ -480,9 +480,13 @@ window.isDealerPortal = isDealerPortal;
 
 // IndexedDB Persistent Local Cache (500MB+ capacity, bypasses 5MB localStorage limit)
 const BMS_IDB_NAME = 'RabbitBathwareDB';
+const BMS_IDB_VERSION = 2;
 const BMS_IDB_STORE = 'bms_cache';
+const BMS_HANDLES_STORE = 'bms_handles';
+const BMS_SNAPSHOTS_STORE = 'bms_snapshots';
 const BMS_IDB_KEY = 'bms_state';
 const BMS_OFFLINE_QUEUE_KEY = 'bms_offline_queue';
+const BMS_BACKUP_DIR_HANDLE_KEY = 'backup_dir_handle';
 
 let _bmsIdbPromise = null;
 let _idbSaveTimer = null;
@@ -495,11 +499,17 @@ function openBmsIDB() {
             reject(new Error('IndexedDB unsupported'));
             return;
         }
-        const req = indexedDB.open(BMS_IDB_NAME, 1);
+        const req = indexedDB.open(BMS_IDB_NAME, BMS_IDB_VERSION);
         req.onupgradeneeded = (ev) => {
             const db = ev.target.result;
             if (!db.objectStoreNames.contains(BMS_IDB_STORE)) {
                 db.createObjectStore(BMS_IDB_STORE);
+            }
+            if (!db.objectStoreNames.contains(BMS_HANDLES_STORE)) {
+                db.createObjectStore(BMS_HANDLES_STORE);
+            }
+            if (!db.objectStoreNames.contains(BMS_SNAPSHOTS_STORE)) {
+                db.createObjectStore(BMS_SNAPSHOTS_STORE, { keyPath: 'id' });
             }
         };
         req.onsuccess = (ev) => {
@@ -576,6 +586,260 @@ if (typeof window !== 'undefined') {
         }
     });
 }
+
+// ============================================================
+// AUTOMATIC OFFLINE PC FOLDER BACKUP & ROLLING SNAPSHOTS (v5.1.6)
+// ============================================================
+let _lastRollingSnapshotTs = 0;
+let _autoFolderBackupTimer = null;
+let _isWritingFolderBackup = false;
+
+function getSavedBackupDirHandle() {
+    return openBmsIDB().then(db => {
+        return new Promise((resolve) => {
+            try {
+                if (!db.objectStoreNames.contains(BMS_HANDLES_STORE)) return resolve(null);
+                const tx = db.transaction(BMS_HANDLES_STORE, 'readonly');
+                const req = tx.objectStore(BMS_HANDLES_STORE).get(BMS_BACKUP_DIR_HANDLE_KEY);
+                req.onsuccess = () => resolve(req.result || null);
+                req.onerror = () => resolve(null);
+            } catch (e) { resolve(null); }
+        });
+    }).catch(() => null);
+}
+window.getSavedBackupDirHandle = getSavedBackupDirHandle;
+
+function setSavedBackupDirHandle(dirHandle) {
+    return openBmsIDB().then(db => {
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(BMS_HANDLES_STORE, 'readwrite');
+                tx.objectStore(BMS_HANDLES_STORE).put(dirHandle, BMS_BACKUP_DIR_HANDLE_KEY);
+                tx.oncomplete = () => resolve(true);
+                tx.onerror = () => resolve(false);
+            } catch (e) { resolve(false); }
+        });
+    }).catch(() => false);
+}
+window.setSavedBackupDirHandle = setSavedBackupDirHandle;
+
+function clearSavedBackupDirHandle() {
+    return openBmsIDB().then(db => {
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction(BMS_HANDLES_STORE, 'readwrite');
+                tx.objectStore(BMS_HANDLES_STORE).delete(BMS_BACKUP_DIR_HANDLE_KEY);
+                tx.oncomplete = () => resolve(true);
+                tx.onerror = () => resolve(false);
+            } catch (e) { resolve(false); }
+        });
+    }).catch(() => false);
+}
+window.clearSavedBackupDirHandle = clearSavedBackupDirHandle;
+
+async function verifyBackupFolderPermission(dirHandle, promptUser = false) {
+    if (!dirHandle) return 'missing';
+    try {
+        const opts = { mode: 'readwrite' };
+        let perm = await dirHandle.queryPermission(opts);
+        if (perm === 'granted') return 'granted';
+        if (promptUser && typeof dirHandle.requestPermission === 'function') {
+            perm = await dirHandle.requestPermission(opts);
+            return perm;
+        }
+        return perm;
+    } catch (e) {
+        return 'error';
+    }
+}
+window.verifyBackupFolderPermission = verifyBackupFolderPermission;
+
+function buildBackupPayloadObject(stateObj, reason = 'auto') {
+    const srcState = stateObj || state || {};
+    return {
+        backupMeta: {
+            exportedAt: new Date().toISOString(),
+            timestamp: Date.now(),
+            reason: reason,
+            portal: getPortalRole(),
+            version: '5.1.6',
+            productCount: Array.isArray(srcState.products) ? srcState.products.length : 0,
+            merchantCount: Array.isArray(srcState.merchants) ? srcState.merchants.length : 0,
+            orderCount: Array.isArray(srcState.orders) ? srcState.orders.length : 0,
+            ledgerCount: Array.isArray(srcState.ledger) ? srcState.ledger.length : 0
+        },
+        state: srcState
+    };
+}
+window.buildBackupPayloadObject = buildBackupPayloadObject;
+
+async function writeStateBackupToFolder(dirHandle, stateObj = null, includeDaily = true, reason = 'auto') {
+    if (!dirHandle || _isWritingFolderBackup) return { ok: false, status: 'busy' };
+    const perm = await verifyBackupFolderPermission(dirHandle, false);
+    if (perm !== 'granted') return { ok: false, status: perm };
+
+    const targetState = stateObj || state;
+    if (!targetState || !Array.isArray(targetState.products)) return { ok: false, status: 'empty_state' };
+
+    _isWritingFolderBackup = true;
+    try {
+        const payload = buildBackupPayloadObject(targetState, reason);
+        const jsonStr = JSON.stringify(payload, null, 2);
+
+        const writeOneFile = async (filename) => {
+            const fh = await dirHandle.getFileHandle(filename, { create: true });
+            const writable = await fh.createWritable();
+            await writable.write(jsonStr);
+            await writable.close();
+        };
+
+        await writeOneFile('RABBIT_LATEST_BACKUP.json');
+        if (includeDaily) {
+            const now = new Date();
+            const yyyy = now.getFullYear();
+            const mm = String(now.getMonth() + 1).padStart(2, '0');
+            const dd = String(now.getDate()).padStart(2, '0');
+            await writeOneFile(`RABBIT_DAILY_${yyyy}-${mm}-${dd}.json`);
+        }
+
+        const ts = Date.now();
+        try {
+            localStorage.setItem('bms_last_folder_backup_ts', String(ts));
+            localStorage.setItem('bms_last_folder_backup_name', dirHandle.name || 'Backup Folder');
+        } catch (e) {}
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('bms_backup_status', { detail: { ok: true, ts, folderName: dirHandle.name || 'Selected Folder' } }));
+        }
+        return { ok: true, ts, folderName: dirHandle.name || 'Selected Folder' };
+    } catch (err) {
+        console.warn("Folder auto-backup write error:", err);
+        return { ok: false, status: 'error', error: err && err.message ? err.message : String(err) };
+    } finally {
+        _isWritingFolderBackup = false;
+    }
+}
+window.writeStateBackupToFolder = writeStateBackupToFolder;
+
+function saveLocalRollingSnapshot(reason = 'auto', force = false) {
+    const role = getPortalRole();
+    if (role !== 'admin' && role !== 'master_admin') return Promise.resolve(false);
+    if (!state || !Array.isArray(state.products) || state.products.length === 0) return Promise.resolve(false);
+
+    const now = Date.now();
+    if (!force && (now - _lastRollingSnapshotTs) < 180000) {
+        return Promise.resolve(false);
+    }
+    _lastRollingSnapshotTs = now;
+
+    return openBmsIDB().then(db => {
+        return new Promise((resolve) => {
+            try {
+                if (!db.objectStoreNames.contains(BMS_SNAPSHOTS_STORE)) return resolve(false);
+                const snapEntry = {
+                    id: 'snap-' + now,
+                    ts: now,
+                    reason: reason,
+                    productCount: (state.products || []).length,
+                    merchantCount: (state.merchants || []).length,
+                    orderCount: (state.orders || []).length,
+                    ledgerCount: (state.ledger || []).length,
+                    state: state
+                };
+                const tx = db.transaction(BMS_SNAPSHOTS_STORE, 'readwrite');
+                const store = tx.objectStore(BMS_SNAPSHOTS_STORE);
+                try {
+                    store.put(snapEntry);
+                } catch (cloneErr) {
+                    store.put(JSON.parse(JSON.stringify(snapEntry)));
+                }
+                const getAllReq = store.getAll();
+                getAllReq.onsuccess = () => {
+                    const all = (getAllReq.result || []).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+                    if (all.length > 5) {
+                        all.slice(5).forEach(old => {
+                            if (old && old.id) store.delete(old.id);
+                        });
+                    }
+                };
+                tx.oncomplete = () => {
+                    if (typeof window !== 'undefined') {
+                        window.dispatchEvent(new CustomEvent('bms_backup_status', { detail: { snapshotSaved: true, ts: now } }));
+                    }
+                    resolve(true);
+                };
+                tx.onerror = () => resolve(false);
+            } catch (e) { resolve(false); }
+        });
+    }).catch(() => false);
+}
+window.saveLocalRollingSnapshot = saveLocalRollingSnapshot;
+
+function listLocalSnapshots() {
+    return openBmsIDB().then(db => {
+        return new Promise((resolve) => {
+            try {
+                if (!db.objectStoreNames.contains(BMS_SNAPSHOTS_STORE)) return resolve([]);
+                const tx = db.transaction(BMS_SNAPSHOTS_STORE, 'readonly');
+                const req = tx.objectStore(BMS_SNAPSHOTS_STORE).getAll();
+                req.onsuccess = () => {
+                    const list = (req.result || []).map(x => ({
+                        id: x.id,
+                        ts: x.ts,
+                        reason: x.reason || 'auto',
+                        productCount: x.productCount || 0,
+                        merchantCount: x.merchantCount || 0,
+                        orderCount: x.orderCount || 0,
+                        ledgerCount: x.ledgerCount || 0
+                    })).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+                    resolve(list);
+                };
+                req.onerror = () => resolve([]);
+            } catch (e) { resolve([]); }
+        });
+    }).catch(() => []);
+}
+window.listLocalSnapshots = listLocalSnapshots;
+
+function getLocalSnapshotById(snapId) {
+    return openBmsIDB().then(db => {
+        return new Promise((resolve) => {
+            try {
+                if (!db.objectStoreNames.contains(BMS_SNAPSHOTS_STORE)) return resolve(null);
+                const tx = db.transaction(BMS_SNAPSHOTS_STORE, 'readonly');
+                const req = tx.objectStore(BMS_SNAPSHOTS_STORE).get(snapId);
+                req.onsuccess = () => resolve(req.result || null);
+                req.onerror = () => resolve(null);
+            } catch (e) { resolve(null); }
+        });
+    }).catch(() => null);
+}
+window.getLocalSnapshotById = getLocalSnapshotById;
+
+function triggerAutoPcBackup(reason = 'auto', immediate = false) {
+    const role = getPortalRole();
+    if (role !== 'admin' && role !== 'master_admin') return;
+    if (!state || !Array.isArray(state.products) || state.products.length === 0) return;
+
+    const runBackup = async () => {
+        await saveLocalRollingSnapshot(reason, immediate || reason === 'cloud_sync');
+        const dirHandle = await getSavedBackupDirHandle();
+        if (dirHandle) {
+            await writeStateBackupToFolder(dirHandle, state, true, reason);
+        }
+    };
+
+    if (immediate) {
+        if (_autoFolderBackupTimer) { clearTimeout(_autoFolderBackupTimer); _autoFolderBackupTimer = null; }
+        runBackup();
+        return;
+    }
+    if (_autoFolderBackupTimer) clearTimeout(_autoFolderBackupTimer);
+    _autoFolderBackupTimer = setTimeout(() => {
+        _autoFolderBackupTimer = null;
+        runBackup();
+    }, 3500);
+}
+window.triggerAutoPcBackup = triggerAutoPcBackup;
 
 function loadStateFromIDB() {
     return openBmsIDB().then(db => {
@@ -1649,6 +1913,9 @@ function initFirebaseSync() {
                 saveStateToIDB(state, true);
                 invalidatePerformanceCache();
                 _isSyncingFromRemote = false;
+                if (!isReadOnlyCatalogRole && typeof triggerAutoPcBackup === 'function') {
+                    setTimeout(() => triggerAutoPcBackup('cloud_sync'), 1800);
+                }
 
                 // Push any locally-added/newer products atomically by ID without overwriting full array
                 if (!isReadOnlyCatalogRole && typeof addedOrNewerLocalProducts !== 'undefined' && addedOrNewerLocalProducts.length > 0 && typeof cloudSaveProduct === 'function') {
@@ -1869,6 +2136,9 @@ async function cloudSaveProduct(prod) {
     window.state = state;
     saveStateToIDB(state);
     invalidatePerformanceCache();
+    if ((role === 'admin' || role === 'master_admin') && typeof triggerAutoPcBackup === 'function') {
+        triggerAutoPcBackup('product_save');
+    }
 
     if (!_firebaseInitialized || !window.firebaseDB) {
         if (typeof initFirebaseSync === 'function') initFirebaseSync();
@@ -1918,6 +2188,9 @@ async function cloudPatchProduct(prodId, patchObj) {
     window.state = state;
     saveStateToIDB(state);
     invalidatePerformanceCache();
+    if ((role === 'admin' || role === 'master_admin') && typeof triggerAutoPcBackup === 'function') {
+        triggerAutoPcBackup('product_patch');
+    }
 
     if (!_firebaseInitialized || !window.firebaseDB) {
         if (typeof initFirebaseSync === 'function') initFirebaseSync();
@@ -1963,6 +2236,9 @@ async function cloudDeleteProduct(prodId) {
     window.state = state;
     saveStateToIDB(state);
     invalidatePerformanceCache();
+    if ((role === 'admin' || role === 'master_admin') && typeof triggerAutoPcBackup === 'function') {
+        triggerAutoPcBackup('product_delete');
+    }
 
     if (!_firebaseInitialized || !window.firebaseDB) {
         if (typeof initFirebaseSync === 'function') initFirebaseSync();
@@ -2276,6 +2552,9 @@ function saveState(sections = []) {
 
     invalidatePerformanceCache();
     syncToCloud(false, sections);
+    if ((role === 'admin' || role === 'master_admin') && typeof triggerAutoPcBackup === 'function') {
+        triggerAutoPcBackup('save');
+    }
 }
 
 function migrateProductCategories() {

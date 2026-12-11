@@ -1207,13 +1207,57 @@
                     </div>
 
                     <div class="card">
-                        <h3><i class="fa-solid fa-database"></i> Backup & Restore</h3>
-                        <div style="margin-top:1rem; display:flex; flex-direction:column; gap:1rem;">
-                            <button class="btn btn-primary" onclick="exportDataJSON()" style="width:100%;"><i class="fa-solid fa-download"></i> Download JSON Backup</button>
-                            <div style="border-top:1px dashed var(--border-color); padding-top:1rem;">
-                                <label style="font-size:0.75rem; font-weight:600; margin-bottom:0.25rem; display:block;">Restore from Backup (.json)</label>
-                                <input type="file" id="import-json-file" accept=".json" style="margin-bottom:0.5rem; font-size:0.8rem;">
-                                <button class="btn btn-danger" onclick="importDataJSON()" style="width:100%;"><i class="fa-solid fa-upload"></i> Restore Backup</button>
+                        <h3><i class="fa-solid fa-database"></i> Backup & Restore (ઓફલાઇન સુરક્ષા)</h3>
+                        <div style="margin-top:0.85rem; display:flex; flex-direction:column; gap:0.85rem;">
+                            <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:0.75rem;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:0.45rem;">
+                                    <span style="font-size:0.82rem; font-weight:800; color:#0e254f;">
+                                        <i class="fa-solid fa-folder-open" style="color:#0284c7;"></i> કોમ્પ્યુટર ફોલ્ડરમાં ઓટો-બેકઅપ
+                                    </span>
+                                    <span id="auto-backup-folder-badge" style="font-size:0.7rem; font-weight:700; padding:2px 8px; border-radius:999px; background:#e2e8f0; color:#475569;">Not Connected</span>
+                                </div>
+                                <div id="auto-backup-folder-info" style="font-size:0.73rem; color:#64748b; margin-bottom:0.55rem; line-height:1.4;">
+                                    એકવાર ફોલ્ડર પસંદ કરો — પછી દરેક ફેરફાર સાથે તમારા કોમ્પ્યુટરમાં <b>RABBIT_LATEST_BACKUP.json</b> અને રોજની તારીખ વાળી ફાઇલ આપોઆપ સેવ થતી રહેશે.
+                                </div>
+                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                    <button type="button" class="btn btn-outline" onclick="selectAutoBackupFolder()" style="flex:1; min-width:150px; font-size:0.76rem; font-weight:700; padding:0.42rem 0.6rem; border-color:#0284c7; color:#0284c7;">
+                                        <i class="fa-solid fa-folder-plus"></i> Select Backup Folder
+                                    </button>
+                                    <button type="button" id="btn-backup-folder-now" class="btn btn-success" onclick="runManualFolderBackup()" style="display:none; font-size:0.76rem; font-weight:700; padding:0.42rem 0.7rem;">
+                                        <i class="fa-solid fa-floppy-disk"></i> Save Now
+                                    </button>
+                                    <button type="button" id="btn-reauth-backup-folder" class="btn" onclick="reauthorizeAutoBackupFolder()" style="display:none; font-size:0.76rem; font-weight:700; padding:0.42rem 0.7rem; background:#f59e0b; color:#fff; border:none;">
+                                        <i class="fa-solid fa-unlock"></i> Re-Enable Folder
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                <button type="button" class="btn btn-primary" onclick="exportDataJSON()" style="flex:1; min-width:170px; font-weight:700;">
+                                    <i class="fa-solid fa-download"></i> Download Full JSON Backup
+                                </button>
+                                <button type="button" class="btn btn-secondary" onclick="takeManualLocalSnapshot()" style="font-size:0.78rem; font-weight:700;" title="બ્રાઉઝરમાં તરત નવો સ્નેપશોટ સેવ કરો">
+                                    <i class="fa-solid fa-camera"></i> + Snapshot
+                                </button>
+                            </div>
+
+                            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:0.65rem 0.75rem;">
+                                <div style="font-size:0.78rem; font-weight:800; color:#0e254f; margin-bottom:0.4rem;">
+                                    <i class="fa-solid fa-clock-rotate-left" style="color:#16a34a;"></i> બ્રાઉઝર ઓફલાઇન ઓટો-સ્નેપશોટ્સ (Last 5)
+                                </div>
+                                <div id="local-snapshots-list" style="display:flex; flex-direction:column; gap:0.35rem; font-size:0.74rem; color:#64748b;">
+                                    Loading local snapshots...
+                                </div>
+                            </div>
+
+                            <div style="border-top:1px dashed var(--border-color); padding-top:0.85rem;">
+                                <label style="font-size:0.76rem; font-weight:700; margin-bottom:0.3rem; display:block; color:#b91c1c;">
+                                    <i class="fa-solid fa-triangle-exclamation"></i> Restore from Backup (.json) — ક્લાઉડ અને લોકલ બંનેમાં પાછું આવશે
+                                </label>
+                                <input type="file" id="import-json-file" accept=".json" style="margin-bottom:0.5rem; font-size:0.8rem; width:100%;">
+                                <button type="button" id="btn-restore-backup" class="btn btn-danger" onclick="importDataJSON()" style="width:100%; font-weight:700;">
+                                    <i class="fa-solid fa-upload"></i> Full Restore Backup (Local + Cloud)
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -2968,9 +3012,9 @@
     </div>
 </div>
 
-<script src="core.js?v=5.1.5"></script>
-<script src="admin.js?v=5.1.5"></script>
-<script src="admin_ai_assistant.js?v=5.1.5"></script>
+<script src="core.js?v=5.1.6"></script>
+<script src="admin.js?v=5.1.6"></script>
+<script src="admin_ai_assistant.js?v=5.1.6"></script>
 <!-- PWA Registration -->
 <script>
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
