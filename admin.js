@@ -1972,10 +1972,16 @@ function convertDimOnce(direction) {
     if (!mmInput || !inInput) return;
     if (direction === 'mm2in') {
         const converted = convertDimensionsMmToInches(mmInput.value);
-        if (converted) inInput.value = converted;
+        if (converted) {
+            inInput.value = converted;
+            if (typeof syncDomToStockSpecRows === 'function') syncDomToStockSpecRows();
+        }
     } else if (direction === 'in2mm') {
         const converted = convertDimensionsInchesToMm(inInput.value);
-        if (converted) mmInput.value = converted;
+        if (converted) {
+            mmInput.value = converted;
+            if (typeof syncDomToStockSpecRows === 'function') syncDomToStockSpecRows();
+        }
     }
 }
 window.convertDimOnce = convertDimOnce;
@@ -1999,6 +2005,7 @@ function setupDimensionAutoConverter() {
                     const c = convertDimensionsInchesToMm(inInput.value);
                     if (c) mmInput.value = c;
                 }
+                if (typeof syncDomToStockSpecRows === 'function') syncDomToStockSpecRows();
             }
         });
     }
@@ -2024,6 +2031,7 @@ function setupDimensionAutoConverter() {
             isConverting = true;
             inInput.value = converted;
             isConverting = false;
+            if (typeof syncDomToStockSpecRows === 'function') syncDomToStockSpecRows();
         }
     });
 
@@ -2039,6 +2047,7 @@ function setupDimensionAutoConverter() {
         if (converted) {
             inInput.value = converted;
         }
+        if (typeof syncDomToStockSpecRows === 'function') syncDomToStockSpecRows();
     });
 
     // Typing in Inches -> Auto-update Millimeters ONLY when Auto-Convert is ON
@@ -2055,6 +2064,7 @@ function setupDimensionAutoConverter() {
             isConverting = true;
             mmInput.value = converted;
             isConverting = false;
+            if (typeof syncDomToStockSpecRows === 'function') syncDomToStockSpecRows();
         }
     });
 
@@ -2070,6 +2080,7 @@ function setupDimensionAutoConverter() {
         if (converted) {
             mmInput.value = converted;
         }
+        if (typeof syncDomToStockSpecRows === 'function') syncDomToStockSpecRows();
     });
 }
 window.setupDimensionAutoConverter = setupDimensionAutoConverter;
@@ -2225,6 +2236,18 @@ function renderUnifiedStockSpecEditor() {
     });
     html += `</div>`;
     container.innerHTML = html;
+
+    // Directly set DOM .value properties so quotes (") and special chars can never be truncated
+    container.querySelectorAll("[data-spec-idx]").forEach(el => {
+        const idx = parseInt(el.getAttribute("data-spec-idx"), 10);
+        const row = _stockSpecRows[idx];
+        if (!row) return;
+        if (el.classList.contains("spec-row-label")) {
+            el.value = String(row.label || '');
+        } else if (el.classList.contains("spec-row-val") || el.hasAttribute("data-spec-key")) {
+            el.value = String(row.value || '');
+        }
+    });
 
     // Reset dimension input listener flags since DOM was rebuilt
     const mmEl = document.getElementById("stock-spec-dimensionsMm");
