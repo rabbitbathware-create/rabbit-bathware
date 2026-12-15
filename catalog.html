@@ -13,7 +13,7 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
     
     <!-- BMS Core Shared State & Specifications Engine -->
-    <script src="core.js?v=5.1.7"></script>
+    <script src="core.js?v=5.1.8"></script>
 
     <style>
         :root {
@@ -1680,6 +1680,10 @@
             const dimText = specs.dimensionsMm || p.size || '';
             const colorText = specs.colorFinish || p.colour || 'White';
             const sscType = (typeof getProductSubSubCategory === 'function') ? getProductSubSubCategory(p) : (p.subSubCategory || p.bowlType || '');
+            const materialClean = (p.material && String(p.material).trim()) ? String(p.material).trim() : '';
+            const finishTypeClean = (p.finishType && String(p.finishType).trim()) ? String(p.finishType).trim() : '';
+            const isFinishDupOfSsc = !!(finishTypeClean && sscType && finishTypeClean.toLowerCase() === sscType.toLowerCase());
+            const isFinishDupOfMat = !!(finishTypeClean && materialClean && finishTypeClean.toLowerCase() === materialClean.toLowerCase());
 
             const variantsHtml = varsList.length > 0 ? `
                 <div class="catalog-variants-box" style="margin: 6px 0 9px 0;">
@@ -1711,7 +1715,9 @@
                         <div class="card-specs-brief">
                             ${dimText ? `<span><i class="fa-solid fa-ruler-combined" style="color:#2563eb; font-size:0.7rem;"></i> ${dimText}</span>` : ''}
                             <span><i class="fa-solid fa-palette" style="color:#7c3aed; font-size:0.7rem;"></i> ${colorText}</span>
-                            ${sscType ? `<span style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:1px 6px; border-radius:4px;">${sscType}</span>` : ''}
+                            ${materialClean ? `<span style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; padding:1px 6px; border-radius:4px; font-weight:600;"><i class="fa-solid fa-shapes" style="font-size:0.65rem; color:#94a3b8;"></i> ${materialClean}</span>` : ''}
+                            ${(finishTypeClean && !isFinishDupOfMat) ? `<span style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:1px 6px; border-radius:4px; font-weight:700;"><i class="fa-solid fa-swatchbook" style="font-size:0.65rem; color:#3b82f6;"></i> ${finishTypeClean}</span>` : ''}
+                            ${(sscType && !isFinishDupOfSsc) ? `<span style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:1px 6px; border-radius:4px; font-weight:700;">${sscType}</span>` : ''}
                         </div>
 
                         ${variantsHtml}

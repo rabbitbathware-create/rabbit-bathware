@@ -1812,21 +1812,28 @@ function renderDealerGradePills() {
                         : `<span style="display:inline-block; font-size:0.68rem; font-weight:800; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; border-radius:4px; padding:1px 6px;">⭐ ${g}</span>`;
                 })();
 
-                const materialSpecBadge = p.material ? `<span style="display:inline-block; font-size:0.68rem; font-weight:600; color:#475569; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:4px; padding:1px 6px;" title="Material Specification"><i class="fa-solid fa-shapes" style="font-size:0.6rem; color:#94a3b8;"></i> ${p.material}</span>` : '';
+                const materialClean = (p.material && String(p.material).trim()) ? String(p.material).trim() : '';
+                const materialSpecBadge = materialClean ? `<span style="display:inline-flex; align-items:center; gap:3px; font-size:0.68rem; font-weight:600; color:#475569; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:4px; padding:1px 6px;" title="Material Specification"><i class="fa-solid fa-shapes" style="font-size:0.6rem; color:#94a3b8;"></i> ${materialClean}</span>` : '';
 
                 const sscType = (typeof getProductSubSubCategory === 'function') ? getProductSubSubCategory(p) : (p.subSubCategory || p.bowlType || '');
-                const sscBadgeHtml = sscType ? `<span style="display:inline-flex; align-items:center; gap:3px; font-size:0.68rem; font-weight:700; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; padding:1px 6px;" title="Bowl Configuration">${sscType}</span>` : '';
+                const finishTypeClean = (p.finishType && String(p.finishType).trim()) ? String(p.finishType).trim() : '';
+                const isFinishDupOfSsc = !!(finishTypeClean && sscType && finishTypeClean.toLowerCase() === sscType.toLowerCase());
+                const isFinishDupOfMat = !!(finishTypeClean && materialClean && finishTypeClean.toLowerCase() === materialClean.toLowerCase());
 
-                const specBadgesRow = (hotBadgeInline || gradeBadgeHtml || materialSpecBadge || sscBadgeHtml) ? `
+                const finishBadgeHtml = (finishTypeClean && !isFinishDupOfMat) ? `<span style="display:inline-flex; align-items:center; gap:3px; font-size:0.68rem; font-weight:700; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; padding:1px 6px;" title="Finish / Type (પ્રકાર)"><i class="fa-solid fa-swatchbook" style="font-size:0.6rem; color:#3b82f6;"></i> ${finishTypeClean}</span>` : '';
+                const sscBadgeHtml = (sscType && !isFinishDupOfSsc) ? `<span style="display:inline-flex; align-items:center; gap:3px; font-size:0.68rem; font-weight:700; color:#1d4ed8; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; padding:1px 6px;" title="Bowl / Type">${sscType}</span>` : '';
+
+                const specBadgesRow = (hotBadgeInline || gradeBadgeHtml || materialSpecBadge || finishBadgeHtml || sscBadgeHtml) ? `
                     <div style="display:flex; align-items:center; flex-wrap:wrap; gap:4px; margin:0.25rem 0 0.4rem 0;">
                         ${hotBadgeInline}
                         ${gradeBadgeHtml}
                         ${materialSpecBadge}
+                        ${finishBadgeHtml}
                         ${sscBadgeHtml}
                     </div>
                 ` : '';
 
-                const specDetails = [p.colour, p.finishType].filter(Boolean).join(' • ') || (sscType ? `Bowl: ${sscType}` : '');
+                const specDetails = [p.colour].filter(Boolean).join(' • ');
 
                 const variantsHtml = varsList.length > 0 ? `
                     <div style="margin: 0.35rem 0;">
