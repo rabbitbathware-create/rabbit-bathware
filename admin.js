@@ -112,6 +112,10 @@ function onStockSubCategoryChange() {
     const cat = catSelect.value;
     const subCat = subCatSelect.value;
     const subSubCats = (typeof getSubSubCategories === 'function') ? getSubSubCategories(cat, subCat) : [];
+    const inlineTypesBtn = document.getElementById("btn-inline-subsub-types");
+    if (inlineTypesBtn) {
+        inlineTypesBtn.style.display = (cat && subCat) ? "inline-flex" : "none";
+    }
 
     if (subSubCats && subSubCats.length > 0) {
         subSubCont.style.display = "flex";
@@ -134,21 +138,34 @@ function onStockSubCategoryChange() {
 }
 window.onStockSubCategoryChange = onStockSubCategoryChange;
 
+function openStockSubSubTypesEditor() {
+    const cat = document.getElementById("stock-category")?.value || "";
+    const subCat = document.getElementById("stock-subcategory")?.value || "";
+    if (!cat || !subCat) {
+        alert("પહેલા Main Category અને Sub-Category પસંદ કરો.");
+        return;
+    }
+    manageSubSubCategories(cat, subCat);
+}
+window.openStockSubSubTypesEditor = openStockSubSubTypesEditor;
+
 function manageSubSubCategories(mainCat, subCat) {
     const tree = (typeof getSubSubCategoryTree === 'function') ? getSubSubCategoryTree() : {};
     if (!state.subSubCategoryTree) state.subSubCategoryTree = JSON.parse(JSON.stringify(tree));
     if (!state.subSubCategoryTree[mainCat]) state.subSubCategoryTree[mainCat] = {};
-    const currentList = state.subSubCategoryTree[mainCat][subCat] || [];
-    const currentStr = currentList.join(', ');
-    const newStr = prompt(`Configure Bowl Types / Sub-Sub Categories for "${subCat}" under "${mainCat}" (comma-separated):\n\nExample: Single Bowl, Single Bowl With Drainboard, Double Bowl, Double Bowl With Drainboard`, currentStr);
+    const existingList = (typeof getSubSubCategories === 'function') ? getSubSubCategories(mainCat, subCat) : (state.subSubCategoryTree[mainCat][subCat] || []);
+    const currentStr = existingList.join(', ');
+    const newStr = prompt(`Configure Bowl Types / Sub-Sub Categories for "${subCat}" under "${mainCat}" (અલ્પવિરામ / comma થી અલગ લખો):\n\nExample: Single Bowl, Single Bowl With Drainboard, Double Bowl, Double Bowl With Drainboard`, currentStr);
     if (newStr === null) return;
     const cleanList = newStr.split(',').map(s => s.trim()).filter(Boolean);
     state.subSubCategoryTree[mainCat][subCat] = cleanList;
-    saveState();
-    if (typeof syncToCloud === 'function') syncToCloud();
+    saveState(['subSubCategoryTree']);
+    if (typeof syncToCloud === 'function') syncToCloud(true, ['subSubCategoryTree']);
     renderCategoryManagerList();
-    populateStockModalCategories();
-    alert(`Sub-sub categories for "${subCat}" updated! (${cleanList.length} types saved)`);
+    if (typeof onStockSubCategoryChange === 'function') {
+        onStockSubCategoryChange();
+    }
+    alert(`"${subCat}" માટેના પ્રકાર સેવ થઈ ગયા! (${cleanList.length} types saved)`);
 }
 window.manageSubSubCategories = manageSubSubCategories;
 

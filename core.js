@@ -100,8 +100,8 @@ const DEFAULT_CATEGORY_TREE = {
 const DEFAULT_SUB_SUB_CATEGORY_TREE = {
     "Kitchen Sinks": {
         "Stainless Steel Sink": ["Single Bowl", "Single Bowl With Drainboard", "Double Bowl", "Double Bowl With Drainboard"],
-        "Handmade 304 Sink": ["Single Bowl", "Double Bowl"],
-        "Quartz Granite Sink": ["Single Bowl", "Double Bowl"]
+        "Handmade 304 Sink": ["Single Bowl", "Single Bowl With Drainboard", "Double Bowl", "Double Bowl With Drainboard"],
+        "Quartz Granite Sink": ["Single Bowl", "Single Bowl With Drainboard", "Double Bowl", "Double Bowl With Drainboard"]
     }
 };
 
@@ -120,7 +120,12 @@ function getSubSubCategories(catName, subCatName) {
     const catMap = tree[catName] || tree[normCat] || (DEFAULT_SUB_SUB_CATEGORY_TREE && (DEFAULT_SUB_SUB_CATEGORY_TREE[normCat] || DEFAULT_SUB_SUB_CATEGORY_TREE[catName])) || {};
     
     const subKey = Object.keys(catMap).find(k => k && k.trim().toLowerCase() === String(subCatName).trim().toLowerCase());
-    return (subKey && Array.isArray(catMap[subKey])) ? catMap[subKey] : [];
+    if (subKey && Array.isArray(catMap[subKey])) return catMap[subKey];
+    // Any new Sink sub-category automatically defaults to all 4 bowl types
+    if (String(normCat || catName).toLowerCase().includes('sink') || String(subCatName).toLowerCase().includes('sink')) {
+        return ["Single Bowl", "Single Bowl With Drainboard", "Double Bowl", "Double Bowl With Drainboard"];
+    }
+    return [];
 }
 window.getSubSubCategories = getSubSubCategories;
 

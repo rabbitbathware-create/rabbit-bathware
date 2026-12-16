@@ -1680,7 +1680,10 @@
 
             <div class="form-row-two" style="margin-bottom:0.75rem;">
                 <div class="form-group">
-                    <label style="font-weight:700; font-size:0.8rem;">Sub-Category (સબ-કેટેગરી)</label>
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; gap:6px;">
+                        <label style="font-weight:700; font-size:0.8rem; margin:0;">Sub-Category (સબ-કેટેગરી)</label>
+                        <button type="button" id="btn-inline-subsub-types" class="btn btn-secondary" onclick="openStockSubSubTypesEditor()" style="display:none; padding:1px 7px; font-size:0.68rem; font-weight:700;" title="આ સબ-કેટેગરીના પેટા-પ્રકાર (Types) ઉમેરો/સુધારો"><i class="fa-solid fa-layer-group"></i> + Types</button>
+                    </div>
                     <select id="stock-subcategory" onchange="onStockSubCategoryChange()"></select>
                 </div>
                 <div class="form-group">
@@ -1691,9 +1694,12 @@
 
             <div id="stock-subsubcategory-container" class="form-row-two" style="margin-bottom:0.75rem; display:none; background:#eff6ff; padding:0.65rem; border-radius:6px; border:1px solid #bfdbfe;">
                 <div class="form-group">
-                    <label id="stock-subsubcategory-label" style="font-weight:700; font-size:0.8rem; color:#1d4ed8;">
-                        <i class="fa-solid fa-layer-group"></i> Sub-Sub Category / Bowl Type (પેટા-પ્રકાર / બાઉલ ટાઈપ)
-                    </label>
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; gap:6px;">
+                        <label id="stock-subsubcategory-label" style="font-weight:700; font-size:0.8rem; color:#1d4ed8; margin:0;">
+                            <i class="fa-solid fa-layer-group"></i> Sub-Sub Category / Bowl Type (પેટા-પ્રકાર / બાઉલ ટાઈપ)
+                        </label>
+                        <button type="button" class="btn btn-secondary" onclick="openStockSubSubTypesEditor()" style="padding:2px 8px; font-size:0.7rem; font-weight:700; border:1px solid #93c5fd; color:#1d4ed8; background:#fff;" title="નવો પ્રકાર ઉમેરો કે સુધારો">+ Add / Edit Types</button>
+                    </div>
                     <select id="stock-subsubcategory" style="border:1.5px solid #3b82f6; font-weight:600;"></select>
                 </div>
                 <div class="form-group">
@@ -3012,9 +3018,9 @@
     </div>
 </div>
 
-<script src="core.js?v=5.1.8"></script>
-<script src="admin.js?v=5.1.8"></script>
-<script src="admin_ai_assistant.js?v=5.1.8"></script>
+<script src="core.js?v=5.1.9"></script>
+<script src="admin.js?v=5.1.9"></script>
+<script src="admin_ai_assistant.js?v=5.1.9"></script>
 <!-- PWA Registration -->
 <script>
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
